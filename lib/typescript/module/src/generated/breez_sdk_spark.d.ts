@@ -163,10 +163,18 @@ export declare function defaultStorage(storageDir: string): StorageBackend;
  *
  * This function queries the Spark status API and returns the worst status
  * across the Spark Operators and SSP services.
+ *
+ * Returns an error when the status service cannot be reached or answers with
+ * an error. This means the status is unknown, not that Spark is down.
  */
 export declare function getSparkStatus(request: GetSparkStatusRequest, asyncOpts_?: {
     signal: AbortSignal;
 }): Promise<SparkStatus>;
+/**
+ * Sets up the SDK's logging: a log file in `log_dir`, an `app_logger` that
+ * receives each entry, and `log_filter` in `RUST_LOG` syntax. Calling it again
+ * replaces all three.
+ */
 export declare function initLogging(logDir: string | undefined, appLogger: Logger | undefined, logFilter: string | undefined): void;
 /**
  * Builds a [`BridgingClient`] from an API key, with no seed or storage.
@@ -909,6 +917,12 @@ export type BridgeRoutePair = {
      * its `decimals`.
      */
     amountSide: BridgeAmountSide;
+    /**
+     * The amount the recipient's URI requests, in `destination` base units,
+     * rounded up to its `decimals`. Set on a route paying the stablecoin the
+     * URI names. Leave [`CreateBridgeRequest::amount`] unset to pay it.
+     */
+    requestedAmount: U128 | undefined;
 };
 /**
  * Generated factory for {@link BridgeRoutePair} record objects.
@@ -918,12 +932,12 @@ export declare const BridgeRoutePair: Readonly<{
      * Create a frozen instance of {@link BridgeRoutePair}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    create: (partial: Partial<BridgeRoutePair> & Required<Omit<BridgeRoutePair, never>>) => BridgeRoutePair;
+    create: (partial: Partial<BridgeRoutePair> & Required<Omit<BridgeRoutePair, "requestedAmount">>) => BridgeRoutePair;
     /**
      * Create a frozen instance of {@link BridgeRoutePair}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    new: (partial: Partial<BridgeRoutePair> & Required<Omit<BridgeRoutePair, never>>) => BridgeRoutePair;
+    new: (partial: Partial<BridgeRoutePair> & Required<Omit<BridgeRoutePair, "requestedAmount">>) => BridgeRoutePair;
     /**
      * Defaults specified in the {@link breez_sdk_spark} crate.
      */
@@ -1907,8 +1921,9 @@ export declare const ConnectWithPasskeyRequest: Readonly<{
  *
  * `credential` carries whichever credential signed in or was
  * registered, when the provider surfaces it. The register path also
- * populates the attestation fields (`aaguid`, `backup_eligible`); the
- * sign-in path sets only `credential_id`.
+ * populates the attestation fields (`aaguid`, `backup_eligible`). The
+ * sign-in path sets only `credential_id` and, when the provider
+ * surfaces it, `user_id`.
  *
  * `labels` is the user's discovered label set when `request.label` was
  * `None` (the returning-user multi-wallet case): `wallet` is the default
@@ -2241,9 +2256,9 @@ export type ConversionOptions = {
     maxSlippageBps: /*u32*/ number | undefined;
     /**
      * The optional timeout in seconds to wait for the conversion to complete
-     * when fulfilling the payment. This timeout only concerns waiting for the received
-     * payment of the conversion. If the timeout is reached before the conversion
-     * is complete, the payment will fail. Defaults to 30 seconds if not set.
+     * when fulfilling the payment. If the timeout is reached before the conversion
+     * is complete, the payment fails and the conversion settles in the background.
+     * Defaults to 60 seconds if not set.
      */
     completionTimeoutSecs: /*u32*/ number | undefined;
 };
@@ -2353,9 +2368,10 @@ export type CreateBridgeRequest = {
      * `decimals`: the recipient's stablecoin when they are paid in one,
      * otherwise what the payer pays (sats over Lightning, or their
      * stablecoin). A stablecoin amount at parity is the USD value:
-     * `1_000_000` is 1 USDC at 6 decimals.
+     * `1_000_000` is 1 USDC at 6 decimals. Unset pays the amount the
+     * recipient's URI requests, which the route's `requested_amount` shows.
      */
-    amount: U128;
+    amount: U128 | undefined;
     /**
      * The payer's address on the source chain, where the deposit is refunded
      * if the recipient can't be paid. Required to pay a Lightning address or
@@ -2386,12 +2402,12 @@ export declare const CreateBridgeRequest: Readonly<{
      * Create a frozen instance of {@link CreateBridgeRequest}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    create: (partial: Partial<CreateBridgeRequest> & Required<Omit<CreateBridgeRequest, "feePolicy" | "maxSlippageBps" | "refundAddress">>) => CreateBridgeRequest;
+    create: (partial: Partial<CreateBridgeRequest> & Required<Omit<CreateBridgeRequest, "amount" | "feePolicy" | "maxSlippageBps" | "refundAddress">>) => CreateBridgeRequest;
     /**
      * Create a frozen instance of {@link CreateBridgeRequest}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    new: (partial: Partial<CreateBridgeRequest> & Required<Omit<CreateBridgeRequest, "feePolicy" | "maxSlippageBps" | "refundAddress">>) => CreateBridgeRequest;
+    new: (partial: Partial<CreateBridgeRequest> & Required<Omit<CreateBridgeRequest, "amount" | "feePolicy" | "maxSlippageBps" | "refundAddress">>) => CreateBridgeRequest;
     /**
      * Defaults specified in the {@link breez_sdk_spark} crate.
      */
@@ -2628,7 +2644,11 @@ export type CrossChainAddressDetails = {
     addressFamily: CrossChainAddressFamily;
     contractAddress: string | undefined;
     chainId: /*u64*/ bigint | undefined;
-    amount: U128 | undefined;
+    /**
+     * The amount the URI requests. To pay it, leave the amount unset when
+     * preparing the payment or creating the bridge.
+     */
+    amount: CrossChainAmount | undefined;
 };
 /**
  * Generated factory for {@link CrossChainAddressDetails} record objects.
@@ -2785,7 +2805,8 @@ export declare const CrossChainReceiveInfo: Readonly<{
  * `min_amount` / `max_amount` bound the asset that is paid in, so which asset
  * they are denominated in follows the direction: the Spark-side asset on a
  * send, the external asset on a receive. The USD band bounds the order's
- * value and reads the same in both directions.
+ * value. On a send of BTC to a USD stablecoin, it bounds the amount
+ * delivered, so the smallest payment also covers the route's fees.
  */
 export type CrossChainRouteLimits = {
     /**
@@ -2868,6 +2889,13 @@ export type CrossChainRoutePair = {
      * `accepted_assets` (the asset moved vs the rail moved on).
      */
     deliveryMethods: Array<DeliveryMethod>;
+    /**
+     * The amount the recipient's URI requests, in this route's base units
+     * (`decimals`), rounded up to them. Set on a `Send` listing for the
+     * token the URI names, so a route with it holds only for that recipient.
+     * Leave the prepare request's `amount` unset to deliver it.
+     */
+    requestedAmount: U128 | undefined;
 };
 /**
  * Generated factory for {@link CrossChainRoutePair} record objects.
@@ -2877,12 +2905,12 @@ export declare const CrossChainRoutePair: Readonly<{
      * Create a frozen instance of {@link CrossChainRoutePair}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    create: (partial: Partial<CrossChainRoutePair> & Required<Omit<CrossChainRoutePair, never>>) => CrossChainRoutePair;
+    create: (partial: Partial<CrossChainRoutePair> & Required<Omit<CrossChainRoutePair, "requestedAmount">>) => CrossChainRoutePair;
     /**
      * Create a frozen instance of {@link CrossChainRoutePair}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    new: (partial: Partial<CrossChainRoutePair> & Required<Omit<CrossChainRoutePair, never>>) => CrossChainRoutePair;
+    new: (partial: Partial<CrossChainRoutePair> & Required<Omit<CrossChainRoutePair, "requestedAmount">>) => CrossChainRoutePair;
     /**
      * Defaults specified in the {@link breez_sdk_spark} crate.
      */
@@ -2994,6 +3022,11 @@ export type DeriveSeedsOutput = {
      * Absent when the provider does not surface it.
      */
     credentialId: ArrayBuffer | undefined;
+    /**
+     * `WebAuthn` user handle of the asserted credential. Absent when
+     * the provider does not surface it.
+     */
+    userId: ArrayBuffer | undefined;
 };
 /**
  * Generated factory for {@link DeriveSeedsOutput} record objects.
@@ -3003,12 +3036,12 @@ export declare const DeriveSeedsOutput: Readonly<{
      * Create a frozen instance of {@link DeriveSeedsOutput}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    create: (partial: Partial<DeriveSeedsOutput> & Required<Omit<DeriveSeedsOutput, never>>) => DeriveSeedsOutput;
+    create: (partial: Partial<DeriveSeedsOutput> & Required<Omit<DeriveSeedsOutput, "userId">>) => DeriveSeedsOutput;
     /**
      * Create a frozen instance of {@link DeriveSeedsOutput}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    new: (partial: Partial<DeriveSeedsOutput> & Required<Omit<DeriveSeedsOutput, never>>) => DeriveSeedsOutput;
+    new: (partial: Partial<DeriveSeedsOutput> & Required<Omit<DeriveSeedsOutput, "userId">>) => DeriveSeedsOutput;
     /**
      * Defaults specified in the {@link breez_sdk_spark} crate.
      */
@@ -4683,10 +4716,18 @@ export type GetBridgeStatusResponse = {
      */
     depositTxHash: string | undefined;
     /**
-     * The transaction that paid the recipient, or the Spark transfer when the
-     * recipient is on Spark. Set once completed.
+     * The transaction that paid the recipient, or the provider's Spark
+     * transfer when the recipient is on Spark. Over Lightning it is the Spark
+     * transfer that paid the invoice, and `delivery_payment_hash` holds its
+     * payment hash. Set once completed.
      */
     deliveryTxHash: string | undefined;
+    /**
+     * The payment hash of the invoice that paid the recipient over
+     * Lightning, as the recipient's node records it. Set once completed, if
+     * the provider reports it.
+     */
+    deliveryPaymentHash: string | undefined;
     /**
      * The transaction that refunded the payer.
      */
@@ -6049,8 +6090,8 @@ export declare const LogEntry: Readonly<{
     defaults: () => Partial<LogEntry>;
 }>;
 /**
- * The most a deposit claim may cost: an on-chain part plus an optional share
- * of the deposit amount.
+ * The most a deposit claim may cost: an on-chain part plus an optional fixed
+ * amount and an optional share of the deposit amount.
  */
 export type MaxFee = {
     onchain: MaxOnchainFee;
@@ -6061,6 +6102,12 @@ export type MaxFee = {
      * adds nothing.
      */
     proportionalPpm: /*u32*/ number | undefined;
+    /**
+     * A fixed number of sats added on top of the on-chain part, to allow for a
+     * flat provider fee. It applies to every claim, early ones included. Unset
+     * adds nothing.
+     */
+    fixedSats: /*u64*/ bigint | undefined;
 };
 /**
  * Generated factory for {@link MaxFee} record objects.
@@ -6070,12 +6117,12 @@ export declare const MaxFee: Readonly<{
      * Create a frozen instance of {@link MaxFee}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    create: (partial: Partial<MaxFee> & Required<Omit<MaxFee, "proportionalPpm">>) => MaxFee;
+    create: (partial: Partial<MaxFee> & Required<Omit<MaxFee, "proportionalPpm" | "fixedSats">>) => MaxFee;
     /**
      * Create a frozen instance of {@link MaxFee}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    new: (partial: Partial<MaxFee> & Required<Omit<MaxFee, "proportionalPpm">>) => MaxFee;
+    new: (partial: Partial<MaxFee> & Required<Omit<MaxFee, "proportionalPpm" | "fixedSats">>) => MaxFee;
     /**
      * Defaults specified in the {@link breez_sdk_spark} crate.
      */
@@ -6304,8 +6351,9 @@ export declare const PasskeyConfig: Readonly<{
 }>;
 /**
  * A passkey credential from a register or sign-in ceremony.
- * `credential_id` is always set; the attestation fields are
- * populated on registration and absent on sign-in (an assertion
+ * `credential_id` is always set. `user_id` is set on registration, and
+ * on sign-in when the provider surfaces it. The attestation fields
+ * are populated on registration and absent on sign-in (an assertion
  * carries no attestation). Persist `credential_id` to drive
  * `exclude_credentials` / `allow_credentials` on later calls.
  */
@@ -6315,8 +6363,8 @@ export type PasskeyCredential = {
      */
     credentialId: ArrayBuffer;
     /**
-     * `WebAuthn` user handle, provider-minted at registration.
-     * Absent on sign-in.
+     * `WebAuthn` user handle, provider-minted at registration. Absent
+     * on sign-in when the provider does not surface it.
      */
     userId: ArrayBuffer | undefined;
     /**
@@ -7079,7 +7127,8 @@ export type PrepareSendPaymentRequest = {
     paymentRequest: PaymentRequest;
     /**
      * The amount to send.
-     * Optional for payment requests with embedded amounts (e.g., Spark/Bolt11 invoices with amounts).
+     * Optional for payment requests with embedded amounts (e.g., Spark/Bolt11 invoices with amounts),
+     * and for cross-chain routes with a `requested_amount`, which the payment then delivers.
      * Required for Spark addresses, Bitcoin addresses, and amountless invoices.
      * Denominated in satoshis for Bitcoin payments, or token base units for token payments.
      */
@@ -7130,11 +7179,15 @@ export type PrepareSendPaymentResponse = {
      * (including token-to-Bitcoin conversions), or token base units for token payments.
      * When a conversion is present, the input amount is in
      * `conversion_estimate.amount_in`.
+     * A USDC/USDT send requested in sats that the sats balance can't cover
+     * is paid in the Stable Balance token when the route accepts it: the
+     * amount is then in that token's base units, as `token_identifier` shows.
      */
     amount: U128;
     /**
      * Optional token identifier for token payments.
      * Absence indicates that the payment is a Bitcoin payment.
+     * Can name the Stable Balance token for a USDC/USDT send requested in sats.
      */
     tokenIdentifier: string | undefined;
     /**
@@ -7869,17 +7922,17 @@ export declare const RefundDepositResponse: Readonly<{
  */
 export type RefundPendingConversionsResponse = {
     /**
-     * Conversions successfully refunded this pass.
+     * Conversions recorded as refunded this pass.
      */
     refunded: number;
     /**
-     * Conversions not clawed back this pass: held back by a safety window, or
-     * found to have executed after all. Only the former are retried.
+     * Conversions not refunded this pass: found delivered, or still in
+     * progress. Those still in progress are retried.
      */
     skipped: number;
     /**
-     * Conversions whose clawback did not complete this pass (rejected or
-     * errored; funds not returned). The next pass will retry them.
+     * Conversions that failed without their funds coming back, or whose pass
+     * errored. The next pass retries them.
      */
     failed: number;
 };
@@ -8571,8 +8624,8 @@ export type SignInResponse = {
      * The credential the user signed in with, when the underlying
      * [`PrfProvider`] surfaces it. `None` for providers that don't
      * expose this signal (CLI / file-backed / hardware). Only
-     * `credential_id` is set: a sign-in assertion carries no
-     * attestation.
+     * `credential_id` and, when the provider surfaces it, `user_id`
+     * are set: a sign-in assertion carries no attestation.
      */
     credential: PasskeyCredential | undefined;
 };
@@ -9120,7 +9173,8 @@ export type StableBalanceConfig = {
     /**
      * Maximum slippage in basis points (1/100 of a percent).
      *
-     * Defaults to 10 bps (0.1%) if not set.
+     * Defaults to 10 bps (0.1%) if not set. On mainnet it must be at least
+     * 10 bps.
      */
     maxSlippageBps: /*u32*/ number | undefined;
 };
@@ -9188,6 +9242,11 @@ export type StorageListPaymentsRequest = {
     statusFilter: Array<PaymentStatus> | undefined;
     assetFilter: AssetFilter | undefined;
     paymentDetailsFilter: Array<StoragePaymentDetailsFilter> | undefined;
+    /**
+     * Only payments whose own conversion status, the one stored with their
+     * metadata, is one of these. Unset, the status is not filtered on.
+     */
+    conversionStatusFilter: Array<ConversionStatus> | undefined;
     fromTimestamp: /*u64*/ bigint | undefined;
     toTimestamp: /*u64*/ bigint | undefined;
     offset: /*u32*/ number | undefined;
@@ -9202,12 +9261,12 @@ export declare const StorageListPaymentsRequest: Readonly<{
      * Create a frozen instance of {@link StorageListPaymentsRequest}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    create: (partial: Partial<StorageListPaymentsRequest> & Required<Omit<StorageListPaymentsRequest, "offset" | "limit" | "typeFilter" | "statusFilter" | "assetFilter" | "paymentDetailsFilter" | "fromTimestamp" | "toTimestamp" | "sortAscending">>) => StorageListPaymentsRequest;
+    create: (partial: Partial<StorageListPaymentsRequest> & Required<Omit<StorageListPaymentsRequest, "offset" | "limit" | "typeFilter" | "statusFilter" | "assetFilter" | "paymentDetailsFilter" | "fromTimestamp" | "toTimestamp" | "sortAscending" | "conversionStatusFilter">>) => StorageListPaymentsRequest;
     /**
      * Create a frozen instance of {@link StorageListPaymentsRequest}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    new: (partial: Partial<StorageListPaymentsRequest> & Required<Omit<StorageListPaymentsRequest, "offset" | "limit" | "typeFilter" | "statusFilter" | "assetFilter" | "paymentDetailsFilter" | "fromTimestamp" | "toTimestamp" | "sortAscending">>) => StorageListPaymentsRequest;
+    new: (partial: Partial<StorageListPaymentsRequest> & Required<Omit<StorageListPaymentsRequest, "offset" | "limit" | "typeFilter" | "statusFilter" | "assetFilter" | "paymentDetailsFilter" | "fromTimestamp" | "toTimestamp" | "sortAscending" | "conversionStatusFilter">>) => StorageListPaymentsRequest;
     /**
      * Defaults specified in the {@link breez_sdk_spark} crate.
      */
@@ -10111,6 +10170,11 @@ export type WalletSetup = {
      * does not surface it.
      */
     credentialId: ArrayBuffer | undefined;
+    /**
+     * `WebAuthn` user handle of that credential. Absent when the
+     * provider does not surface it.
+     */
+    userId: ArrayBuffer | undefined;
 };
 /**
  * Generated factory for {@link WalletSetup} record objects.
@@ -10120,12 +10184,12 @@ export declare const WalletSetup: Readonly<{
      * Create a frozen instance of {@link WalletSetup}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    create: (partial: Partial<WalletSetup> & Required<Omit<WalletSetup, never>>) => WalletSetup;
+    create: (partial: Partial<WalletSetup> & Required<Omit<WalletSetup, "userId">>) => WalletSetup;
     /**
      * Create a frozen instance of {@link WalletSetup}, with defaults specified
      * in Rust, in the {@link breez_sdk_spark} crate.
      */
-    new: (partial: Partial<WalletSetup> & Required<Omit<WalletSetup, never>>) => WalletSetup;
+    new: (partial: Partial<WalletSetup> & Required<Omit<WalletSetup, "userId">>) => WalletSetup;
     /**
      * Defaults specified in the {@link breez_sdk_spark} crate.
      */
@@ -10438,7 +10502,8 @@ export type Amount = InstanceType<(typeof Amount)[keyof Omit<typeof Amount, 'ins
  */
 export declare enum AmountAdjustmentReason {
     /**
-     * The amount was increased to meet the minimum conversion limit.
+     * The amount was increased to meet the minimum conversion limit. When the
+     * balance is under that limit, the conversion fails instead.
      */
     FlooredToMinLimit = 0,
     /**
@@ -10844,6 +10909,98 @@ export declare enum BitcoinNetwork {
     Signet = 3,
     Regtest = 4
 }
+export declare enum Bolt11InvoiceDescription_Tags {
+    Memo = "Memo",
+    Hash = "Hash"
+}
+/**
+ * What a BOLT11 invoice carries as its description.
+ */
+export declare const Bolt11InvoiceDescription: Readonly<{
+    instanceOf: (obj: any) => obj is Bolt11InvoiceDescription;
+    Memo: {
+        new (inner: {
+            memo: string;
+        }): {
+            readonly tag: Bolt11InvoiceDescription_Tags.Memo;
+            readonly inner: Readonly<{
+                memo: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "Bolt11InvoiceDescription";
+        };
+        "new"(inner: {
+            memo: string;
+        }): {
+            readonly tag: Bolt11InvoiceDescription_Tags.Memo;
+            readonly inner: Readonly<{
+                memo: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "Bolt11InvoiceDescription";
+        };
+        instanceOf(obj: any): obj is {
+            readonly tag: Bolt11InvoiceDescription_Tags.Memo;
+            readonly inner: Readonly<{
+                memo: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "Bolt11InvoiceDescription";
+        };
+    };
+    Hash: {
+        new (inner: {
+            hash: string;
+        }): {
+            readonly tag: Bolt11InvoiceDescription_Tags.Hash;
+            readonly inner: Readonly<{
+                hash: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "Bolt11InvoiceDescription";
+        };
+        "new"(inner: {
+            hash: string;
+        }): {
+            readonly tag: Bolt11InvoiceDescription_Tags.Hash;
+            readonly inner: Readonly<{
+                hash: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "Bolt11InvoiceDescription";
+        };
+        instanceOf(obj: any): obj is {
+            readonly tag: Bolt11InvoiceDescription_Tags.Hash;
+            readonly inner: Readonly<{
+                hash: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "Bolt11InvoiceDescription";
+        };
+    };
+}>;
+/**
+ * What a BOLT11 invoice carries as its description.
+ */
+export type Bolt11InvoiceDescription = InstanceType<(typeof Bolt11InvoiceDescription)[keyof Omit<typeof Bolt11InvoiceDescription, 'instanceOf'>]>;
 /**
  * The side of a [`BridgeRoutePair`] whose base units an amount is in.
  */
@@ -10863,10 +11020,11 @@ export declare enum BridgeAmountSide {
 export declare enum BridgeStatus {
     /**
      * The bridge was created, and the provider hasn't registered a payment
-     * yet. A payment over Lightning can take several minutes to register. A
-     * bridge from Cash App becomes `Expired` once it can no longer be paid.
-     * Other unpaid bridges stay `Created` after their `expires_at`, and a
-     * late deposit on another chain may still be accepted at a new price.
+     * yet. It stays `Created` after its `expires_at`, because a late payment
+     * may still be accepted at a new price. An unpaid Lightning bridge
+     * usually reads `Expired` about six and a half hours after its invoice
+     * expires, but it can stay `Created`: stop polling by then, taking the
+     * invoice's expiry from the BOLT11 in `info.deposit_address`.
      */
     Created = 0,
     /**
@@ -10892,7 +11050,11 @@ export declare enum BridgeStatus {
      */
     Failed = 5,
     /**
-     * The bridge can no longer be paid, and nobody paid it.
+     * The bridge can no longer be paid, and nobody paid it. An unpaid
+     * Lightning bridge usually reads `Expired` about six and a half hours
+     * after its invoice expires, but it can stay `Created`: stop polling by
+     * then, taking the invoice's expiry from the BOLT11 in
+     * `info.deposit_address`. Other unpaid bridges can stay `Created`.
      */
     Expired = 6
 }
@@ -10997,7 +11159,8 @@ export declare const BuildTransferPackageOptions: Readonly<{
 export type BuildTransferPackageOptions = InstanceType<(typeof BuildTransferPackageOptions)[keyof Omit<typeof BuildTransferPackageOptions, 'instanceOf'>]>;
 export declare enum BuyBitcoinRequest_Tags {
     Moonpay = "Moonpay",
-    CashApp = "CashApp"
+    CashApp = "CashApp",
+    MtPelerin = "MtPelerin"
 }
 /**
  * The available providers for buying Bitcoin
@@ -11096,6 +11259,51 @@ export declare const BuyBitcoinRequest: Readonly<{
             readonly tag: BuyBitcoinRequest_Tags.CashApp;
             readonly inner: Readonly<{
                 amountSats: bigint;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "BuyBitcoinRequest";
+        };
+    };
+    MtPelerin: {
+        new (inner: {
+            /**
+             * The amount to prefill the purchase with, on one side of the
+             * trade. The user can change it in Mt Pelerin's widget.
+             */ amount: MtPelerinAmount;
+        }): {
+            readonly tag: BuyBitcoinRequest_Tags.MtPelerin;
+            readonly inner: Readonly<{
+                amount: MtPelerinAmount;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "BuyBitcoinRequest";
+        };
+        "new"(inner: {
+            /**
+             * The amount to prefill the purchase with, on one side of the
+             * trade. The user can change it in Mt Pelerin's widget.
+             */ amount: MtPelerinAmount;
+        }): {
+            readonly tag: BuyBitcoinRequest_Tags.MtPelerin;
+            readonly inner: Readonly<{
+                amount: MtPelerinAmount;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "BuyBitcoinRequest";
+        };
+        instanceOf(obj: any): obj is {
+            readonly tag: BuyBitcoinRequest_Tags.MtPelerin;
+            readonly inner: Readonly<{
+                amount: MtPelerinAmount;
             }>;
             /**
              * @private
@@ -11797,11 +12005,12 @@ export declare enum ConversionFilter {
      */
     OrchestraPending = 1,
     /**
-     * Boltz reverse swaps that have not yet reached a terminal state. Lives on
-     * the Lightning leg (the hold-invoice pay), so it is selected via the
-     * [`StoragePaymentDetailsFilter::Lightning`] filter.
+     * AMM conversion legs that have not settled: `Pending` or
+     * `RefundNeeded`. Unlike the other filters it also lists nested
+     * payments, since a conversion's legs usually sit under the payment
+     * they serve.
      */
-    BoltzPending = 2
+    AmmUnsettled = 2
 }
 export declare enum ConversionInfo_Tags {
     Amm = "Amm",
@@ -11813,7 +12022,8 @@ export declare enum ConversionInfo_Tags {
  * involves a swap or cross-chain bridge in addition to the on-Spark transfer.
  *
  * The variant identifies which provider handled the conversion:
- * - [`ConversionInfo::Amm`] for Spark token swaps via Flashnet AMM pools.
+ * - [`ConversionInfo::Amm`] for Spark token swaps on Flashnet's AMM, placed
+ * directly or through Flashnet Orchestra.
  * - [`ConversionInfo::Orchestra`] for cross-chain transfers via Flashnet
  * Orchestra, in either direction (Spark → external chain, or external
  * chain → Spark).
@@ -11824,7 +12034,8 @@ export declare const ConversionInfo: Readonly<{
     Amm: {
         new (inner: {
             /**
-             * The pool id associated with the conversion
+             * The Flashnet pool that ran the conversion, or `orchestra:<quote id>`
+             * for a conversion placed through Orchestra.
              */ poolId: string;
             /**
              * The conversion id shared by both sides of the conversion
@@ -11845,6 +12056,8 @@ export declare const ConversionInfo: Readonly<{
             /**
              * How the swap departed from the signed terms, if it did. Set on a
              * conversion that completed without delivering what was signed for.
+             * Only conversions through the Flashnet AMM set it: Orchestra fails
+             * and refunds an order rather than deliver short.
              */ degradation: SwapDegradation | undefined;
         }): {
             readonly tag: ConversionInfo_Tags.Amm;
@@ -11865,7 +12078,8 @@ export declare const ConversionInfo: Readonly<{
         };
         "new"(inner: {
             /**
-             * The pool id associated with the conversion
+             * The Flashnet pool that ran the conversion, or `orchestra:<quote id>`
+             * for a conversion placed through Orchestra.
              */ poolId: string;
             /**
              * The conversion id shared by both sides of the conversion
@@ -11886,6 +12100,8 @@ export declare const ConversionInfo: Readonly<{
             /**
              * How the swap departed from the signed terms, if it did. Set on a
              * conversion that completed without delivering what was signed for.
+             * Only conversions through the Flashnet AMM set it: Orchestra fails
+             * and refunds an order rather than deliver short.
              */ degradation: SwapDegradation | undefined;
         }): {
             readonly tag: ConversionInfo_Tags.Amm;
@@ -11951,7 +12167,9 @@ export declare const ConversionInfo: Readonly<{
             /**
              * Amount paid in, in `asset` base units. On a send it is the Spark
              * amount expressed in `asset` via the rate the SDK used at prepare
-             * time. On a receive it is the deposit the sender made on `chain`.
+             * time, or `estimated_out` when `asset` isn't a USD stablecoin, which
+             * the SDK has no rate for. On a receive it is the deposit the sender
+             * made on `chain`.
              */ assetAmountIn: U128 | undefined;
             /**
              * Estimated amount delivered to the receiving end, frozen at prepare
@@ -11977,6 +12195,9 @@ export declare const ConversionInfo: Readonly<{
             /**
              * Best-available total fee, in `asset` base units.
              * Prepare-time estimate while pending, realized fee when Completed.
+             * On a send of an `asset` that isn't a USD stablecoin, it is zero while
+             * pending and, once Completed, only the amount delivered short of
+             * `estimated_out`. The provider's fee is in `service_fee_amount`.
              */ feeAmount: U128 | undefined;
             /**
              * Orchestra service fee, including the partner fee when one is set.
@@ -12052,7 +12273,9 @@ export declare const ConversionInfo: Readonly<{
             /**
              * Amount paid in, in `asset` base units. On a send it is the Spark
              * amount expressed in `asset` via the rate the SDK used at prepare
-             * time. On a receive it is the deposit the sender made on `chain`.
+             * time, or `estimated_out` when `asset` isn't a USD stablecoin, which
+             * the SDK has no rate for. On a receive it is the deposit the sender
+             * made on `chain`.
              */ assetAmountIn: U128 | undefined;
             /**
              * Estimated amount delivered to the receiving end, frozen at prepare
@@ -12078,6 +12301,9 @@ export declare const ConversionInfo: Readonly<{
             /**
              * Best-available total fee, in `asset` base units.
              * Prepare-time estimate while pending, realized fee when Completed.
+             * On a send of an `asset` that isn't a USD stablecoin, it is zero while
+             * pending and, once Completed, only the amount delivered short of
+             * `estimated_out`. The provider's fee is in `service_fee_amount`.
              */ feeAmount: U128 | undefined;
             /**
              * Orchestra service fee, including the partner fee when one is set.
@@ -12380,7 +12606,8 @@ export declare const ConversionInfo: Readonly<{
  * involves a swap or cross-chain bridge in addition to the on-Spark transfer.
  *
  * The variant identifies which provider handled the conversion:
- * - [`ConversionInfo::Amm`] for Spark token swaps via Flashnet AMM pools.
+ * - [`ConversionInfo::Amm`] for Spark token swaps on Flashnet's AMM, placed
+ * directly or through Flashnet Orchestra.
  * - [`ConversionInfo::Orchestra`] for cross-chain transfers via Flashnet
  * Orchestra, in either direction (Spark → external chain, or external
  * chain → Spark).
@@ -12392,7 +12619,8 @@ export type ConversionInfo = InstanceType<(typeof ConversionInfo)[keyof Omit<typ
  */
 export declare enum ConversionProvider {
     /**
-     * AMM (Flashnet pool) conversion between token and BTC on Spark
+     * AMM conversion between a token and BTC on Spark, on Flashnet's pools
+     * directly or through Flashnet Orchestra
      */
     Amm = 0,
     /**
@@ -13069,6 +13297,98 @@ export declare enum CrossChainAddressFamily {
     Xrp = 3,
     Zcash = 4
 }
+export declare enum CrossChainAmount_Tags {
+    BaseUnits = "BaseUnits",
+    Decimal = "Decimal"
+}
+/**
+ * An amount requested by a cross-chain URI, in the unit the URI gives it.
+ */
+export declare const CrossChainAmount: Readonly<{
+    instanceOf: (obj: any) => obj is CrossChainAmount;
+    BaseUnits: {
+        new (inner: {
+            amount: U128;
+        }): {
+            readonly tag: CrossChainAmount_Tags.BaseUnits;
+            readonly inner: Readonly<{
+                amount: U128;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "CrossChainAmount";
+        };
+        "new"(inner: {
+            amount: U128;
+        }): {
+            readonly tag: CrossChainAmount_Tags.BaseUnits;
+            readonly inner: Readonly<{
+                amount: U128;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "CrossChainAmount";
+        };
+        instanceOf(obj: any): obj is {
+            readonly tag: CrossChainAmount_Tags.BaseUnits;
+            readonly inner: Readonly<{
+                amount: U128;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "CrossChainAmount";
+        };
+    };
+    Decimal: {
+        new (inner: {
+            amount: string;
+        }): {
+            readonly tag: CrossChainAmount_Tags.Decimal;
+            readonly inner: Readonly<{
+                amount: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "CrossChainAmount";
+        };
+        "new"(inner: {
+            amount: string;
+        }): {
+            readonly tag: CrossChainAmount_Tags.Decimal;
+            readonly inner: Readonly<{
+                amount: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "CrossChainAmount";
+        };
+        instanceOf(obj: any): obj is {
+            readonly tag: CrossChainAmount_Tags.Decimal;
+            readonly inner: Readonly<{
+                amount: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "CrossChainAmount";
+        };
+    };
+}>;
+/**
+ * An amount requested by a cross-chain URI, in the unit the URI gives it.
+ */
+export type CrossChainAmount = InstanceType<(typeof CrossChainAmount)[keyof Omit<typeof CrossChainAmount, 'instanceOf'>]>;
 /**
  * Which side of the transfer the request `amount` sizes: what leaves the
  * payer, or what reaches the receiver.
@@ -15368,6 +15688,117 @@ export declare const MoonpayDelivery: Readonly<{
  * How a `MoonPay` purchase is delivered.
  */
 export type MoonpayDelivery = InstanceType<(typeof MoonpayDelivery)[keyof Omit<typeof MoonpayDelivery, 'instanceOf'>]>;
+export declare enum MtPelerinAmount_Tags {
+    Destination = "Destination",
+    Source = "Source"
+}
+/**
+ * One side of a Mt Pelerin purchase, to prefill. Mt Pelerin works out the
+ * other side from its exchange rate and fees.
+ */
+export declare const MtPelerinAmount: Readonly<{
+    instanceOf: (obj: any) => obj is MtPelerinAmount;
+    Destination: {
+        new (inner: {
+            amountSats: bigint;
+        }): {
+            readonly tag: MtPelerinAmount_Tags.Destination;
+            readonly inner: Readonly<{
+                amountSats: bigint;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "MtPelerinAmount";
+        };
+        "new"(inner: {
+            amountSats: bigint;
+        }): {
+            readonly tag: MtPelerinAmount_Tags.Destination;
+            readonly inner: Readonly<{
+                amountSats: bigint;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "MtPelerinAmount";
+        };
+        instanceOf(obj: any): obj is {
+            readonly tag: MtPelerinAmount_Tags.Destination;
+            readonly inner: Readonly<{
+                amountSats: bigint;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "MtPelerinAmount";
+        };
+    };
+    Source: {
+        new (inner: {
+            /**
+             * Amount in whole units of `currency`, so `100` with `EUR` is
+             * 100 EUR. Must be non-zero.
+             */ amount: bigint;
+            /**
+             * Code of a currency Mt Pelerin sells bitcoin for, such as `EUR`, in
+             * any letter case. For any other code, `buy_bitcoin` returns an error.
+             */ currency: string;
+        }): {
+            readonly tag: MtPelerinAmount_Tags.Source;
+            readonly inner: Readonly<{
+                amount: bigint;
+                currency: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "MtPelerinAmount";
+        };
+        "new"(inner: {
+            /**
+             * Amount in whole units of `currency`, so `100` with `EUR` is
+             * 100 EUR. Must be non-zero.
+             */ amount: bigint;
+            /**
+             * Code of a currency Mt Pelerin sells bitcoin for, such as `EUR`, in
+             * any letter case. For any other code, `buy_bitcoin` returns an error.
+             */ currency: string;
+        }): {
+            readonly tag: MtPelerinAmount_Tags.Source;
+            readonly inner: Readonly<{
+                amount: bigint;
+                currency: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "MtPelerinAmount";
+        };
+        instanceOf(obj: any): obj is {
+            readonly tag: MtPelerinAmount_Tags.Source;
+            readonly inner: Readonly<{
+                amount: bigint;
+                currency: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "MtPelerinAmount";
+        };
+    };
+}>;
+/**
+ * One side of a Mt Pelerin purchase, to prefill. Mt Pelerin works out the
+ * other side from its exchange rate and fees.
+ */
+export type MtPelerinAmount = InstanceType<(typeof MtPelerinAmount)[keyof Omit<typeof MtPelerinAmount, 'instanceOf'>]>;
 export declare enum Network {
     Mainnet = 0,
     Regtest = 1,
@@ -18583,7 +19014,7 @@ export declare const ReceivePaymentMethod: Readonly<{
     };
     Bolt11Invoice: {
         new (inner: {
-            description: string;
+            description: Bolt11InvoiceDescription;
             amountSats: /*u64*/ bigint | undefined;
             /**
              * The expiry of the invoice as a duration in seconds
@@ -18608,7 +19039,7 @@ export declare const ReceivePaymentMethod: Readonly<{
         }): {
             readonly tag: ReceivePaymentMethod_Tags.Bolt11Invoice;
             readonly inner: Readonly<{
-                description: string;
+                description: Bolt11InvoiceDescription;
                 amountSats: /*u64*/ bigint | undefined;
                 expirySecs: /*u32*/ number | undefined;
                 paymentHash: string | undefined;
@@ -18622,7 +19053,7 @@ export declare const ReceivePaymentMethod: Readonly<{
             readonly [uniffiTypeNameSymbol]: "ReceivePaymentMethod";
         };
         "new"(inner: {
-            description: string;
+            description: Bolt11InvoiceDescription;
             amountSats: /*u64*/ bigint | undefined;
             /**
              * The expiry of the invoice as a duration in seconds
@@ -18647,7 +19078,7 @@ export declare const ReceivePaymentMethod: Readonly<{
         }): {
             readonly tag: ReceivePaymentMethod_Tags.Bolt11Invoice;
             readonly inner: Readonly<{
-                description: string;
+                description: Bolt11InvoiceDescription;
                 amountSats: /*u64*/ bigint | undefined;
                 expirySecs: /*u32*/ number | undefined;
                 paymentHash: string | undefined;
@@ -18663,7 +19094,7 @@ export declare const ReceivePaymentMethod: Readonly<{
         instanceOf(obj: any): obj is {
             readonly tag: ReceivePaymentMethod_Tags.Bolt11Invoice;
             readonly inner: Readonly<{
-                description: string;
+                description: Bolt11InvoiceDescription;
                 amountSats: /*u64*/ bigint | undefined;
                 expirySecs: /*u32*/ number | undefined;
                 paymentHash: string | undefined;
@@ -19067,6 +19498,7 @@ export declare enum SdkError_Tags {
     InsufficientFunds = "InsufficientFunds",
     InvalidUuid = "InvalidUuid",
     InvalidInput = "InvalidInput",
+    ConversionAmountOutOfRange = "ConversionAmountOutOfRange",
     CrossChainAmountOutOfRange = "CrossChainAmountOutOfRange",
     CrossChainRouteUnavailable = "CrossChainRouteUnavailable",
     CrossChainDisabled = "CrossChainDisabled",
@@ -19392,6 +19824,133 @@ export declare const SdkError: Readonly<{
             stack?: string;
             cause?: unknown;
         }): Readonly<[string]>;
+        isError(error: unknown): error is Error;
+        captureStackTrace(targetObject: object, constructorOpt?: Function): void;
+        prepareStackTrace?: ((err: Error, stackTraces: NodeJS.CallSite[]) => any) | undefined;
+        stackTraceLimit: number;
+    };
+    ConversionAmountOutOfRange: {
+        new (inner: {
+            reason: string;
+            /**
+             * `true` for an amount below the minimum, `false` for one above the
+             * maximum.
+             */ tooSmall: boolean;
+            /**
+             * The bound, in the base units of the asset converted from, when the
+             * SDK knows it.
+             */ boundAmount: U128 | undefined;
+            /**
+             * Guide section explaining conversion limits.
+             */ docsUrl: string;
+        }): {
+            readonly tag: SdkError_Tags.ConversionAmountOutOfRange;
+            readonly inner: Readonly<{
+                reason: string;
+                tooSmall: boolean;
+                boundAmount: U128 | undefined;
+                docsUrl: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "SdkError";
+            name: string;
+            message: string;
+            stack?: string;
+            cause?: unknown;
+        };
+        "new"(inner: {
+            reason: string;
+            /**
+             * `true` for an amount below the minimum, `false` for one above the
+             * maximum.
+             */ tooSmall: boolean;
+            /**
+             * The bound, in the base units of the asset converted from, when the
+             * SDK knows it.
+             */ boundAmount: U128 | undefined;
+            /**
+             * Guide section explaining conversion limits.
+             */ docsUrl: string;
+        }): {
+            readonly tag: SdkError_Tags.ConversionAmountOutOfRange;
+            readonly inner: Readonly<{
+                reason: string;
+                tooSmall: boolean;
+                boundAmount: U128 | undefined;
+                docsUrl: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "SdkError";
+            name: string;
+            message: string;
+            stack?: string;
+            cause?: unknown;
+        };
+        instanceOf(obj: any): obj is {
+            readonly tag: SdkError_Tags.ConversionAmountOutOfRange;
+            readonly inner: Readonly<{
+                reason: string;
+                tooSmall: boolean;
+                boundAmount: U128 | undefined;
+                docsUrl: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "SdkError";
+            name: string;
+            message: string;
+            stack?: string;
+            cause?: unknown;
+        };
+        hasInner(obj: any): obj is {
+            readonly tag: SdkError_Tags.ConversionAmountOutOfRange;
+            readonly inner: Readonly<{
+                reason: string;
+                tooSmall: boolean;
+                boundAmount: U128 | undefined;
+                docsUrl: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "SdkError";
+            name: string;
+            message: string;
+            stack?: string;
+            cause?: unknown;
+        };
+        getInner(obj: {
+            readonly tag: SdkError_Tags.ConversionAmountOutOfRange;
+            readonly inner: Readonly<{
+                reason: string;
+                tooSmall: boolean;
+                boundAmount: U128 | undefined;
+                docsUrl: string;
+            }>;
+            /**
+             * @private
+             * This field is private and should not be used, use `tag` instead.
+             */
+            readonly [uniffiTypeNameSymbol]: "SdkError";
+            name: string;
+            message: string;
+            stack?: string;
+            cause?: unknown;
+        }): Readonly<{
+            reason: string;
+            tooSmall: boolean;
+            boundAmount: U128 | undefined;
+            docsUrl: string;
+        }>;
         isError(error: unknown): error is Error;
         captureStackTrace(targetObject: object, constructorOpt?: Function): void;
         prepareStackTrace?: ((err: Error, stackTraces: NodeJS.CallSite[]) => any) | undefined;
@@ -21876,15 +22435,16 @@ export declare const SendPaymentMethod: Readonly<{
              * Raw destination address (e.g. `0xabc...`).
              */ recipientAddress: string;
             /**
-             * Amount routed to the provider, in the route's source-asset units
-             * (Boltz invoice sats; Orchestra deposit sats/token). On the
-             * token-conversion path (both `FeesIncluded` and `FeesExcluded`)
-             * the dispatcher overrides this with the wallet-side token debit
-             * when the source token and destination asset form a USD-stable pair.
+             * Amount routed to the provider. It is in token base units when the
+             * request named a token (the wallet-side token debit, also when a
+             * conversion to sats funds the send) or when the response's
+             * `token_identifier` is set, and in sats otherwise.
              */ amountIn: U128;
             /**
              * `amount_in` expressed in the cross-chain (destination) asset's
-             * base units, via the same rate the SDK used at prepare time.
+             * base units, via the same rate the SDK used at prepare time. When
+             * that asset isn't a USD stablecoin the SDK has no rate for it, and
+             * this equals `estimated_out`.
              */ assetAmountIn: U128;
             /**
              * Estimated recipient amount in cross-chain asset base units.
@@ -21894,7 +22454,8 @@ export declare const SendPaymentMethod: Readonly<{
              * Covers provider spread + bridge/gas + DEX slippage. On the
              * token-conversion path it also rolls in the LN routing budget; on
              * the direct path that budget lives separately in
-             * `source_transfer_fee_sats`.
+             * `source_transfer_fee_sats`. Zero when the cross-chain asset isn't
+             * a USD stablecoin.
              */ feeAmount: U128;
             /**
              * Provider service fee, including the partner fee when one is set, in
@@ -21951,15 +22512,16 @@ export declare const SendPaymentMethod: Readonly<{
              * Raw destination address (e.g. `0xabc...`).
              */ recipientAddress: string;
             /**
-             * Amount routed to the provider, in the route's source-asset units
-             * (Boltz invoice sats; Orchestra deposit sats/token). On the
-             * token-conversion path (both `FeesIncluded` and `FeesExcluded`)
-             * the dispatcher overrides this with the wallet-side token debit
-             * when the source token and destination asset form a USD-stable pair.
+             * Amount routed to the provider. It is in token base units when the
+             * request named a token (the wallet-side token debit, also when a
+             * conversion to sats funds the send) or when the response's
+             * `token_identifier` is set, and in sats otherwise.
              */ amountIn: U128;
             /**
              * `amount_in` expressed in the cross-chain (destination) asset's
-             * base units, via the same rate the SDK used at prepare time.
+             * base units, via the same rate the SDK used at prepare time. When
+             * that asset isn't a USD stablecoin the SDK has no rate for it, and
+             * this equals `estimated_out`.
              */ assetAmountIn: U128;
             /**
              * Estimated recipient amount in cross-chain asset base units.
@@ -21969,7 +22531,8 @@ export declare const SendPaymentMethod: Readonly<{
              * Covers provider spread + bridge/gas + DEX slippage. On the
              * token-conversion path it also rolls in the LN routing budget; on
              * the direct path that budget lives separately in
-             * `source_transfer_fee_sats`.
+             * `source_transfer_fee_sats`. Zero when the cross-chain asset isn't
+             * a USD stablecoin.
              */ feeAmount: U128;
             /**
              * Provider service fee, including the partner fee when one is set, in
@@ -26365,6 +26928,8 @@ export interface BreezSdkInterface {
      * - [`BuyBitcoinRequest::Moonpay`]: Fiat-to-Bitcoin, delivered to an
      * on-chain deposit address or as USDC on Solana (see [`MoonpayDelivery`]).
      * - [`BuyBitcoinRequest::CashApp`]: Lightning invoice + `cash.app` deep link (mainnet only).
+     * - [`BuyBitcoinRequest::MtPelerin`]: Fiat-to-Bitcoin, delivered over Lightning to the
+     * wallet's Lightning address (mainnet only).
      */
     buyBitcoin(request: BuyBitcoinRequest, asyncOpts_?: {
         signal: AbortSignal;
@@ -26376,7 +26941,7 @@ export interface BreezSdkInterface {
      * a signing operation and a server round trip: run it when the user
      * finishes typing, not on every keystroke.
      */
-    checkLightningAddressAvailable(req: CheckLightningAddressRequest, asyncOpts_?: {
+    checkLightningAddressAvailable(request: CheckLightningAddressRequest, asyncOpts_?: {
         signal: AbortSignal;
     }): Promise<boolean>;
     /**
@@ -26449,6 +27014,11 @@ export interface BreezSdkInterface {
      *
      * It also unregisters all event listeners, so listeners that reference
      * the SDK no longer keep it alive after this call.
+     *
+     * When the app releases its last reference to the SDK without calling this,
+     * the SDK stops its background tasks on its own, unless something else still
+     * references it, such as an event listener that holds it. It doesn't wait for
+     * the tasks to stop, so call this before connecting again with the same storage.
      *
      * # Returns
      *
@@ -26798,16 +27368,11 @@ export interface BreezSdkInterface {
         signal: AbortSignal;
     }): Promise<RefundDepositResponse>;
     /**
-     * Runs one full pass of the pending-conversion refunder and returns how
-     * many conversions were refunded, skipped (held back by a safety window),
-     * or failed.
+     * Runs one pass over conversions that had not settled when their call
+     * returned, recording each as delivered or refunded once the provider has
+     * settled it, and returns how many were refunded, skipped or failed.
      *
-     * The pass has two parts: refunding locally-marked failed conversions, and
-     * reconciling against Flashnet's clawback-eligible listing to catch
-     * conversions with no local marker (e.g. a storage write that never
-     * landed). The SDK's periodic background schedule runs only the local
-     * part; the reconcile runs at SDK init and on each call to this method, so
-     * this is the explicit entry point for driving a full pass on demand.
+     * The SDK runs this in the background. In server mode the host calls it.
      */
     refundPendingConversions(asyncOpts_?: {
         signal: AbortSignal;
@@ -27043,6 +27608,8 @@ export declare class BreezSdk extends UniffiAbstractObject implements BreezSdkIn
      * - [`BuyBitcoinRequest::Moonpay`]: Fiat-to-Bitcoin, delivered to an
      * on-chain deposit address or as USDC on Solana (see [`MoonpayDelivery`]).
      * - [`BuyBitcoinRequest::CashApp`]: Lightning invoice + `cash.app` deep link (mainnet only).
+     * - [`BuyBitcoinRequest::MtPelerin`]: Fiat-to-Bitcoin, delivered over Lightning to the
+     * wallet's Lightning address (mainnet only).
      */
     buyBitcoin(request: BuyBitcoinRequest, asyncOpts_?: {
         signal: AbortSignal;
@@ -27054,7 +27621,7 @@ export declare class BreezSdk extends UniffiAbstractObject implements BreezSdkIn
      * a signing operation and a server round trip: run it when the user
      * finishes typing, not on every keystroke.
      */
-    checkLightningAddressAvailable(req: CheckLightningAddressRequest, asyncOpts_?: {
+    checkLightningAddressAvailable(request: CheckLightningAddressRequest, asyncOpts_?: {
         signal: AbortSignal;
     }): Promise<boolean>;
     /**
@@ -27127,6 +27694,11 @@ export declare class BreezSdk extends UniffiAbstractObject implements BreezSdkIn
      *
      * It also unregisters all event listeners, so listeners that reference
      * the SDK no longer keep it alive after this call.
+     *
+     * When the app releases its last reference to the SDK without calling this,
+     * the SDK stops its background tasks on its own, unless something else still
+     * references it, such as an event listener that holds it. It doesn't wait for
+     * the tasks to stop, so call this before connecting again with the same storage.
      *
      * # Returns
      *
@@ -27476,16 +28048,11 @@ export declare class BreezSdk extends UniffiAbstractObject implements BreezSdkIn
         signal: AbortSignal;
     }): Promise<RefundDepositResponse>;
     /**
-     * Runs one full pass of the pending-conversion refunder and returns how
-     * many conversions were refunded, skipped (held back by a safety window),
-     * or failed.
+     * Runs one pass over conversions that had not settled when their call
+     * returned, recording each as delivered or refunded once the provider has
+     * settled it, and returns how many were refunded, skipped or failed.
      *
-     * The pass has two parts: refunding locally-marked failed conversions, and
-     * reconciling against Flashnet's clawback-eligible listing to catch
-     * conversions with no local marker (e.g. a storage write that never
-     * landed). The SDK's periodic background schedule runs only the local
-     * part; the reconcile runs at SDK init and on each call to this method, so
-     * this is the explicit entry point for driving a full pass on demand.
+     * The SDK runs this in the background. In server mode the host calls it.
      */
     refundPendingConversions(asyncOpts_?: {
         signal: AbortSignal;
@@ -28151,13 +28718,14 @@ export interface ExternalSparkSigner {
      * network round-trips rather than local computation. Local signers return
      * false; a hosted signer like Turnkey returns true. With a remote signer the
      * SDK skips redundant calls, e.g. re-deriving keys for leaves it has already
-     * verified, and does not support the watchtower fee ladder.
+     * verified, and does not support the watchtower fee ladder. The SDK reads it
+     * once, when it is built.
      */
     isRemote(): boolean;
     /**
      * Whether [`sign_frost`](Self::sign_frost) can sign jobs whose
      * `adaptor_v2` is set, with version 2 adaptor signing. The SDK only sets it
-     * for a signer that returns true.
+     * for a signer that returns true. The SDK reads it once, when it is built.
      */
     supportsAdaptorV2(): boolean;
     /**
@@ -28299,13 +28867,14 @@ export declare class ExternalSparkSignerImpl extends UniffiAbstractObject implem
      * network round-trips rather than local computation. Local signers return
      * false; a hosted signer like Turnkey returns true. With a remote signer the
      * SDK skips redundant calls, e.g. re-deriving keys for leaves it has already
-     * verified, and does not support the watchtower fee ladder.
+     * verified, and does not support the watchtower fee ladder. The SDK reads it
+     * once, when it is built.
      */
     isRemote(): boolean;
     /**
      * Whether [`sign_frost`](Self::sign_frost) can sign jobs whose
      * `adaptor_v2` is set, with version 2 adaptor signing. The SDK only sets it
-     * for a signer that returns true.
+     * for a signer that returns true. The SDK reads it once, when it is built.
      */
     supportsAdaptorV2(): boolean;
     /**
@@ -28753,8 +29322,9 @@ export interface PrfProvider {
      * `request.allow_credentials` and
      * `request.prefer_immediately_available_credentials` shape this single
      * ceremony; providers that don't model them (file-backed, `YubiKey`)
-     * ignore them. Returns the seeds plus the credential ID observed in the
-     * same assertion, absent when the provider does not surface it.
+     * ignore them. Returns the seeds plus the credential ID and user handle
+     * observed in the same assertion, each absent when the provider does
+     * not surface it.
      */
     deriveSeeds(request: DeriveSeedsRequest, asyncOpts_?: {
         signal: AbortSignal;
@@ -28837,8 +29407,9 @@ export declare class PrfProviderImpl extends UniffiAbstractObject implements Prf
      * `request.allow_credentials` and
      * `request.prefer_immediately_available_credentials` shape this single
      * ceremony; providers that don't model them (file-backed, `YubiKey`)
-     * ignore them. Returns the seeds plus the credential ID observed in the
-     * same assertion, absent when the provider does not surface it.
+     * ignore them. Returns the seeds plus the credential ID and user handle
+     * observed in the same assertion, each absent when the provider does
+     * not surface it.
      */
     deriveSeeds(request: DeriveSeedsRequest, asyncOpts_?: {
         signal: AbortSignal;
@@ -29387,6 +29958,10 @@ export interface Storage {
     /**
      * Lists payments with optional filters and pagination
      *
+     * Leaves out payments nested under another (with a parent payment id),
+     * unless a payment details filter asks for
+     * [`ConversionFilter::AmmUnsettled`]: then nested payments are listed too.
+     *
      * # Arguments
      *
      * * `list_payments_request` - The request to list payments
@@ -29665,6 +30240,10 @@ export declare class StorageImpl extends UniffiAbstractObject implements Storage
     }): Promise<void>;
     /**
      * Lists payments with optional filters and pagination
+     *
+     * Leaves out payments nested under another (with a parent payment id),
+     * unless a payment details filter asks for
+     * [`ConversionFilter::AmmUnsettled`]: then nested payments are listed too.
      *
      * # Arguments
      *
@@ -30043,7 +30622,7 @@ export interface TokenIssuerInterface {
      *
      * # Arguments
      *
-     * * `request`: The request contiaining the amount of the supply to mint
+     * * `request`: The request containing the amount of the supply to mint
      *
      * # Returns
      *
@@ -30153,7 +30732,7 @@ export declare class TokenIssuer extends UniffiAbstractObject implements TokenIs
      *
      * # Arguments
      *
-     * * `request`: The request contiaining the amount of the supply to mint
+     * * `request`: The request containing the amount of the supply to mint
      *
      * # Returns
      *
@@ -30319,6 +30898,13 @@ declare const _default: Readonly<{
             allocationSize(value: Bolt11Invoice): number;
             lift(value: UniffiByteArray): Bolt11Invoice;
             lower(value: Bolt11Invoice): UniffiByteArray;
+        };
+        FfiConverterTypeBolt11InvoiceDescription: {
+            read(from: RustBuffer): Bolt11InvoiceDescription;
+            write(value: Bolt11InvoiceDescription, into: RustBuffer): void;
+            allocationSize(value: Bolt11InvoiceDescription): number;
+            lift(value: UniffiByteArray): Bolt11InvoiceDescription;
+            lower(value: Bolt11InvoiceDescription): UniffiByteArray;
         };
         FfiConverterTypeBolt11InvoiceDetails: {
             read(from: RustBuffer): Bolt11InvoiceDetails;
@@ -30868,6 +31454,13 @@ declare const _default: Readonly<{
             allocationSize(value: CrossChainAddressFamily): number;
             lift(value: UniffiByteArray): CrossChainAddressFamily;
             lower(value: CrossChainAddressFamily): UniffiByteArray;
+        };
+        FfiConverterTypeCrossChainAmount: {
+            read(from: RustBuffer): CrossChainAmount;
+            write(value: CrossChainAmount, into: RustBuffer): void;
+            allocationSize(value: CrossChainAmount): number;
+            lift(value: UniffiByteArray): CrossChainAmount;
+            lower(value: CrossChainAmount): UniffiByteArray;
         };
         FfiConverterTypeCrossChainConfig: {
             read(from: RustBuffer): CrossChainConfig;
@@ -31803,6 +32396,13 @@ declare const _default: Readonly<{
             allocationSize(value: MoonpayDelivery): number;
             lift(value: UniffiByteArray): MoonpayDelivery;
             lower(value: MoonpayDelivery): UniffiByteArray;
+        };
+        FfiConverterTypeMtPelerinAmount: {
+            read(from: RustBuffer): MtPelerinAmount;
+            write(value: MtPelerinAmount, into: RustBuffer): void;
+            allocationSize(value: MtPelerinAmount): number;
+            lift(value: UniffiByteArray): MtPelerinAmount;
+            lower(value: MtPelerinAmount): UniffiByteArray;
         };
         FfiConverterTypeNetwork: {
             read(from: RustBuffer): Network;

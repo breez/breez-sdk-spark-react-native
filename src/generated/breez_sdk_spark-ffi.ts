@@ -115,7 +115,7 @@ interface NativeModuleInterface {
   ): bigint;
   ubrn_uniffi_breez_sdk_spark_fn_method_breezsdk_check_lightning_address_available(
     ptr: bigint,
-    req: Uint8Array
+    request: Uint8Array
   ): bigint;
   ubrn_uniffi_breez_sdk_spark_fn_method_breezsdk_check_message(
     ptr: bigint,

@@ -661,7 +661,7 @@ uniffi_breez_sdk_spark_fn_method_breezsdk_buy_bitcoin(void *ptr,
                                                       RustBuffer request);
 /*handle*/ uint64_t
 uniffi_breez_sdk_spark_fn_method_breezsdk_check_lightning_address_available(
-    void *ptr, RustBuffer req);
+    void *ptr, RustBuffer request);
 /*handle*/ uint64_t
 uniffi_breez_sdk_spark_fn_method_breezsdk_check_message(void *ptr,
                                                         RustBuffer request);
@@ -1781,6 +1781,32 @@ namespace uniffi::breez_sdk_spark {
 using namespace facebook;
 using CallInvoker = uniffi_runtime::UniffiCallInvoker;
 
+// Backing store for an ArrayBuffer. The bytes are owned here, and are released
+// when the JS engine destroys the ArrayBuffer.
+class OwnedBuffer : public jsi::MutableBuffer {
+public:
+  explicit OwnedBuffer(size_t len)
+      : data_(std::make_unique<uint8_t[]>(len)), len_(len) {}
+  ~OwnedBuffer() override { clear(data_.get(), len_); }
+
+  OwnedBuffer(const OwnedBuffer &) = delete;
+  OwnedBuffer &operator=(const OwnedBuffer &) = delete;
+
+  size_t size() const override { return len_; }
+  uint8_t *data() override { return data_.get(); }
+
+  static void clear(void *ptr, size_t len) {
+    volatile uint8_t *p = static_cast<volatile uint8_t *>(ptr);
+    for (size_t i = 0; i < len; i++) {
+      p[i] = 0;
+    }
+  }
+
+private:
+  std::unique_ptr<uint8_t[]> data_;
+  size_t len_;
+};
+
 template <> struct Bridging<RustBuffer> {
   static RustBuffer rustbuffer_alloc(int32_t size) {
     RustCallStatus status = {UNIFFI_CALL_STATUS_OK};
@@ -1826,12 +1852,13 @@ template <> struct Bridging<RustBuffer> {
     // Javascripts memory space. We need to do this because the two languages
     // manages memory very differently: a garbage collector needs to track all
     // the memory at runtime, Rust is doing it all closer to compile time.
-    uint8_t *bytes = new uint8_t[buf.len];
-    std::memcpy(bytes, buf.data, buf.len);
+    auto len = static_cast<size_t>(buf.len);
+    auto payload = std::make_shared<OwnedBuffer>(len);
+    if (len > 0) {
+      std::memcpy(payload->data(), buf.data, len);
+    }
 
     // Construct an ArrayBuffer with copy of the bytes from the RustBuffer.
-    auto payload = std::make_shared<uniffi_jsi::CMutableBuffer>(
-        uniffi_jsi::CMutableBuffer((uint8_t *)bytes, buf.len));
     auto arrayBuffer = jsi::ArrayBuffer(rt, payload);
 
     // Once we have a Javascript version, we no longer need the Rust version, so
@@ -25495,14 +25522,35 @@ jsi::Value
 NativeBreezSdkSpark::cpp_uniffi_internal_fn_func_ffi__string_to_byte_length(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
-  return uniffi_jsi::Bridging<std::string>::string_to_bytelength(rt, args[0]);
+  try {
+    auto string = args[0].asString(rt).utf8(rt);
+    auto len = string.size();
+    uniffi::breez_sdk_spark::OwnedBuffer::clear(string.data(), len);
+    return jsi::Value(rt, static_cast<double>(len));
+  } catch (const std::logic_error &e) {
+    throw jsi::JSError(rt, e.what());
+  }
 }
 
 jsi::Value
 NativeBreezSdkSpark::cpp_uniffi_internal_fn_func_ffi__string_to_arraybuffer(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
-  return uniffi_jsi::Bridging<std::string>::string_to_arraybuffer(rt, args[0]);
+  try {
+    auto string = args[0].asString(rt).utf8(rt);
+    auto len = string.size();
+    auto payload = std::make_shared<uniffi::breez_sdk_spark::OwnedBuffer>(len);
+    if (len > 0) {
+      std::memcpy(payload->data(), string.data(), len);
+    }
+    uniffi::breez_sdk_spark::OwnedBuffer::clear(string.data(), len);
+
+    auto arrayBuffer = jsi::ArrayBuffer(rt, payload);
+    return uniffi_jsi::Bridging<jsi::ArrayBuffer>::arraybuffer_to_value(
+        rt, arrayBuffer);
+  } catch (const std::logic_error &e) {
+    throw jsi::JSError(rt, e.what());
+  }
 }
 
 jsi::Value

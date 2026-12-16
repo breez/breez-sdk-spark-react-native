@@ -1,11 +1,13 @@
 import { PasskeyClient as SdkPasskeyClient, PasskeyProviderOptions, type PasskeyConfig, type PrfProvider } from './generated/breez_sdk_spark';
 /**
  * A passkey credential from a register or sign-in ceremony. `credentialId`
- * is always set; the attestation fields are populated on registration and
- * absent on sign-in (an assertion carries no attestation). Persist
- * `credentialId` to drive `excludeCredentials` / `allowCredentials` on later
- * calls. Treat `aaguid` as an unverified display hint, never a trust decision.
- * `userId` is the user handle minted by the native plugin (never host-supplied).
+ * is always set. `userId` is set on registration, and on sign-in when the
+ * authenticator returns it. The attestation fields are populated on
+ * registration and absent on sign-in (an assertion carries no attestation).
+ * Persist `credentialId` to drive `excludeCredentials` / `allowCredentials`
+ * on later calls. Treat `aaguid` as an unverified display hint, never a trust
+ * decision. `userId` is the user handle minted by the native plugin (never
+ * host-supplied).
  */
 export interface PasskeyCredential {
     credentialId: Uint8Array;
@@ -78,7 +80,8 @@ export declare class PasskeyProvider {
      * as the platform supports. `allowCredentials` restricts the assertion to
      * specific credential IDs (mainly for reauthentication) when non-empty;
      * `preferImmediatelyAvailableCredentials` overrides the platform default
-     * when set. Returns the seeds plus the asserted credential ID.
+     * when set. Returns the seeds plus the asserted credential ID and user
+     * handle.
      */
     deriveSeeds(request: {
         salts: string[];
@@ -87,6 +90,7 @@ export declare class PasskeyProvider {
     }): Promise<{
         seeds: Uint8Array[];
         credentialId?: Uint8Array;
+        userId?: Uint8Array;
     }>;
     /**
      * Register a new PRF-capable passkey. `excludeCredentials` blocks

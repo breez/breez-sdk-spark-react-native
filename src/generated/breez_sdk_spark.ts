@@ -553,6 +553,9 @@ export function defaultStorage(storageDir: string): StorageBackend {
  *
  * This function queries the Spark status API and returns the worst status
  * across the Spark Operators and SSP services.
+ *
+ * Returns an error when the status service cannot be reached or answers with
+ * an error. This means the status is unknown, not that Spark is down.
  */
 export async function getSparkStatus(
   request: GetSparkStatusRequest,
@@ -591,6 +594,11 @@ export async function getSparkStatus(
     throw __error;
   }
 }
+/**
+ * Sets up the SDK's logging: a log file in `log_dir`, an `app_logger` that
+ * receives each entry, and `log_filter` in `RUST_LOG` syntax. Calling it again
+ * replaces all three.
+ */
 export function initLogging(
   logDir: string | undefined,
   appLogger: Logger | undefined,
@@ -2443,13 +2451,19 @@ export type BridgeRoutePair = {
    * its `decimals`.
    */
   amountSide: BridgeAmountSide;
+  /**
+   * The amount the recipient's URI requests, in `destination` base units,
+   * rounded up to its `decimals`. Set on a route paying the stablecoin the
+   * URI names. Leave [`CreateBridgeRequest::amount`] unset to pay it.
+   */
+  requestedAmount: U128 | undefined;
 };
 
 /**
  * Generated factory for {@link BridgeRoutePair} record objects.
  */
 export const BridgeRoutePair = (() => {
-  const defaults = () => ({});
+  const defaults = () => ({ requestedAmount: undefined });
   const create = (() => {
     return uniffiCreateRecord<BridgeRoutePair, ReturnType<typeof defaults>>(
       defaults
@@ -2485,6 +2499,7 @@ const FfiConverterTypeBridgeRoutePair = (() => {
         destination: FfiConverterTypeBridgeRoutePairSide.read(from),
         limits: FfiConverterOptionalTypeCrossChainRouteLimits.read(from),
         amountSide: FfiConverterTypeBridgeAmountSide.read(from),
+        requestedAmount: FfiConverterOptionalTypeu128.read(from),
       };
     }
     write(value: TypeName, into: RustBuffer): void {
@@ -2493,6 +2508,7 @@ const FfiConverterTypeBridgeRoutePair = (() => {
       FfiConverterTypeBridgeRoutePairSide.write(value.destination, into);
       FfiConverterOptionalTypeCrossChainRouteLimits.write(value.limits, into);
       FfiConverterTypeBridgeAmountSide.write(value.amountSide, into);
+      FfiConverterOptionalTypeu128.write(value.requestedAmount, into);
     }
     allocationSize(value: TypeName): number {
       return (
@@ -2502,7 +2518,8 @@ const FfiConverterTypeBridgeRoutePair = (() => {
         FfiConverterOptionalTypeCrossChainRouteLimits.allocationSize(
           value.limits
         ) +
-        FfiConverterTypeBridgeAmountSide.allocationSize(value.amountSide)
+        FfiConverterTypeBridgeAmountSide.allocationSize(value.amountSide) +
+        FfiConverterOptionalTypeu128.allocationSize(value.requestedAmount)
       );
     }
   }
@@ -4564,8 +4581,9 @@ const FfiConverterTypeConnectWithPasskeyRequest = (() => {
  *
  * `credential` carries whichever credential signed in or was
  * registered, when the provider surfaces it. The register path also
- * populates the attestation fields (`aaguid`, `backup_eligible`); the
- * sign-in path sets only `credential_id`.
+ * populates the attestation fields (`aaguid`, `backup_eligible`). The
+ * sign-in path sets only `credential_id` and, when the provider
+ * surfaces it, `user_id`.
  *
  * `labels` is the user's discovered label set when `request.label` was
  * `None` (the returning-user multi-wallet case): `wallet` is the default
@@ -5243,9 +5261,9 @@ export type ConversionOptions = {
   maxSlippageBps: /*u32*/ number | undefined;
   /**
    * The optional timeout in seconds to wait for the conversion to complete
-   * when fulfilling the payment. This timeout only concerns waiting for the received
-   * payment of the conversion. If the timeout is reached before the conversion
-   * is complete, the payment will fail. Defaults to 30 seconds if not set.
+   * when fulfilling the payment. If the timeout is reached before the conversion
+   * is complete, the payment fails and the conversion settles in the background.
+   * Defaults to 60 seconds if not set.
    */
   completionTimeoutSecs: /*u32*/ number | undefined;
 };
@@ -5480,9 +5498,10 @@ export type CreateBridgeRequest = {
    * `decimals`: the recipient's stablecoin when they are paid in one,
    * otherwise what the payer pays (sats over Lightning, or their
    * stablecoin). A stablecoin amount at parity is the USD value:
-   * `1_000_000` is 1 USDC at 6 decimals.
+   * `1_000_000` is 1 USDC at 6 decimals. Unset pays the amount the
+   * recipient's URI requests, which the route's `requested_amount` shows.
    */
-  amount: U128;
+  amount: U128 | undefined;
   /**
    * The payer's address on the source chain, where the deposit is refunded
    * if the recipient can't be paid. Required to pay a Lightning address or
@@ -5511,6 +5530,7 @@ export type CreateBridgeRequest = {
  */
 export const CreateBridgeRequest = (() => {
   const defaults = () => ({
+    amount: undefined,
     refundAddress: undefined,
     feePolicy: undefined,
     maxSlippageBps: undefined,
@@ -5547,7 +5567,7 @@ const FfiConverterTypeCreateBridgeRequest = (() => {
       return {
         recipient: FfiConverterString.read(from),
         route: FfiConverterTypeBridgeRoutePair.read(from),
-        amount: FfiConverterTypeu128.read(from),
+        amount: FfiConverterOptionalTypeu128.read(from),
         refundAddress: FfiConverterOptionalString.read(from),
         feePolicy: FfiConverterOptionalTypeFeePolicy.read(from),
         maxSlippageBps: FfiConverterOptionalUInt32.read(from),
@@ -5556,7 +5576,7 @@ const FfiConverterTypeCreateBridgeRequest = (() => {
     write(value: TypeName, into: RustBuffer): void {
       FfiConverterString.write(value.recipient, into);
       FfiConverterTypeBridgeRoutePair.write(value.route, into);
-      FfiConverterTypeu128.write(value.amount, into);
+      FfiConverterOptionalTypeu128.write(value.amount, into);
       FfiConverterOptionalString.write(value.refundAddress, into);
       FfiConverterOptionalTypeFeePolicy.write(value.feePolicy, into);
       FfiConverterOptionalUInt32.write(value.maxSlippageBps, into);
@@ -5565,7 +5585,7 @@ const FfiConverterTypeCreateBridgeRequest = (() => {
       return (
         FfiConverterString.allocationSize(value.recipient) +
         FfiConverterTypeBridgeRoutePair.allocationSize(value.route) +
-        FfiConverterTypeu128.allocationSize(value.amount) +
+        FfiConverterOptionalTypeu128.allocationSize(value.amount) +
         FfiConverterOptionalString.allocationSize(value.refundAddress) +
         FfiConverterOptionalTypeFeePolicy.allocationSize(value.feePolicy) +
         FfiConverterOptionalUInt32.allocationSize(value.maxSlippageBps)
@@ -6089,7 +6109,11 @@ export type CrossChainAddressDetails = {
   addressFamily: CrossChainAddressFamily;
   contractAddress: string | undefined;
   chainId: /*u64*/ bigint | undefined;
-  amount: U128 | undefined;
+  /**
+   * The amount the URI requests. To pay it, leave the amount unset when
+   * preparing the payment or creating the bridge.
+   */
+  amount: CrossChainAmount | undefined;
 };
 
 /**
@@ -6133,7 +6157,7 @@ const FfiConverterTypeCrossChainAddressDetails = (() => {
         addressFamily: FfiConverterTypeCrossChainAddressFamily.read(from),
         contractAddress: FfiConverterOptionalString.read(from),
         chainId: FfiConverterOptionalUInt64.read(from),
-        amount: FfiConverterOptionalTypeu128.read(from),
+        amount: FfiConverterOptionalTypeCrossChainAmount.read(from),
       };
     }
     write(value: TypeName, into: RustBuffer): void {
@@ -6141,7 +6165,7 @@ const FfiConverterTypeCrossChainAddressDetails = (() => {
       FfiConverterTypeCrossChainAddressFamily.write(value.addressFamily, into);
       FfiConverterOptionalString.write(value.contractAddress, into);
       FfiConverterOptionalUInt64.write(value.chainId, into);
-      FfiConverterOptionalTypeu128.write(value.amount, into);
+      FfiConverterOptionalTypeCrossChainAmount.write(value.amount, into);
     }
     allocationSize(value: TypeName): number {
       return (
@@ -6151,7 +6175,7 @@ const FfiConverterTypeCrossChainAddressDetails = (() => {
         ) +
         FfiConverterOptionalString.allocationSize(value.contractAddress) +
         FfiConverterOptionalUInt64.allocationSize(value.chainId) +
-        FfiConverterOptionalTypeu128.allocationSize(value.amount)
+        FfiConverterOptionalTypeCrossChainAmount.allocationSize(value.amount)
       );
     }
   }
@@ -6394,7 +6418,8 @@ const FfiConverterTypeCrossChainReceiveInfo = (() => {
  * `min_amount` / `max_amount` bound the asset that is paid in, so which asset
  * they are denominated in follows the direction: the Spark-side asset on a
  * send, the external asset on a receive. The USD band bounds the order's
- * value and reads the same in both directions.
+ * value. On a send of BTC to a USD stablecoin, it bounds the amount
+ * delivered, so the smallest payment also covers the route's fees.
  */
 export type CrossChainRouteLimits = {
   /**
@@ -6519,13 +6544,20 @@ export type CrossChainRoutePair = {
    * `accepted_assets` (the asset moved vs the rail moved on).
    */
   deliveryMethods: Array<DeliveryMethod>;
+  /**
+   * The amount the recipient's URI requests, in this route's base units
+   * (`decimals`), rounded up to them. Set on a `Send` listing for the
+   * token the URI names, so a route with it holds only for that recipient.
+   * Leave the prepare request's `amount` unset to deliver it.
+   */
+  requestedAmount: U128 | undefined;
 };
 
 /**
  * Generated factory for {@link CrossChainRoutePair} record objects.
  */
 export const CrossChainRoutePair = (() => {
-  const defaults = () => ({});
+  const defaults = () => ({ requestedAmount: undefined });
   const create = (() => {
     return uniffiCreateRecord<CrossChainRoutePair, ReturnType<typeof defaults>>(
       defaults
@@ -6565,6 +6597,7 @@ const FfiConverterTypeCrossChainRoutePair = (() => {
         exactOutEligible: FfiConverterBool.read(from),
         acceptedAssets: FfiConverterArrayTypeCrossChainAcceptedAsset.read(from),
         deliveryMethods: FfiConverterArrayTypeDeliveryMethod.read(from),
+        requestedAmount: FfiConverterOptionalTypeu128.read(from),
       };
     }
     write(value: TypeName, into: RustBuffer): void {
@@ -6580,6 +6613,7 @@ const FfiConverterTypeCrossChainRoutePair = (() => {
         into
       );
       FfiConverterArrayTypeDeliveryMethod.write(value.deliveryMethods, into);
+      FfiConverterOptionalTypeu128.write(value.requestedAmount, into);
     }
     allocationSize(value: TypeName): number {
       return (
@@ -6595,7 +6629,8 @@ const FfiConverterTypeCrossChainRoutePair = (() => {
         ) +
         FfiConverterArrayTypeDeliveryMethod.allocationSize(
           value.deliveryMethods
-        )
+        ) +
+        FfiConverterOptionalTypeu128.allocationSize(value.requestedAmount)
       );
     }
   }
@@ -6827,13 +6862,18 @@ export type DeriveSeedsOutput = {
    * Absent when the provider does not surface it.
    */
   credentialId: ArrayBuffer | undefined;
+  /**
+   * `WebAuthn` user handle of the asserted credential. Absent when
+   * the provider does not surface it.
+   */
+  userId: ArrayBuffer | undefined;
 };
 
 /**
  * Generated factory for {@link DeriveSeedsOutput} record objects.
  */
 export const DeriveSeedsOutput = (() => {
-  const defaults = () => ({});
+  const defaults = () => ({ userId: undefined });
   const create = (() => {
     return uniffiCreateRecord<DeriveSeedsOutput, ReturnType<typeof defaults>>(
       defaults
@@ -6866,16 +6906,19 @@ const FfiConverterTypeDeriveSeedsOutput = (() => {
       return {
         seeds: FfiConverterArrayArrayBuffer.read(from),
         credentialId: FfiConverterOptionalArrayBuffer.read(from),
+        userId: FfiConverterOptionalArrayBuffer.read(from),
       };
     }
     write(value: TypeName, into: RustBuffer): void {
       FfiConverterArrayArrayBuffer.write(value.seeds, into);
       FfiConverterOptionalArrayBuffer.write(value.credentialId, into);
+      FfiConverterOptionalArrayBuffer.write(value.userId, into);
     }
     allocationSize(value: TypeName): number {
       return (
         FfiConverterArrayArrayBuffer.allocationSize(value.seeds) +
-        FfiConverterOptionalArrayBuffer.allocationSize(value.credentialId)
+        FfiConverterOptionalArrayBuffer.allocationSize(value.credentialId) +
+        FfiConverterOptionalArrayBuffer.allocationSize(value.userId)
       );
     }
   }
@@ -10746,10 +10789,18 @@ export type GetBridgeStatusResponse = {
    */
   depositTxHash: string | undefined;
   /**
-   * The transaction that paid the recipient, or the Spark transfer when the
-   * recipient is on Spark. Set once completed.
+   * The transaction that paid the recipient, or the provider's Spark
+   * transfer when the recipient is on Spark. Over Lightning it is the Spark
+   * transfer that paid the invoice, and `delivery_payment_hash` holds its
+   * payment hash. Set once completed.
    */
   deliveryTxHash: string | undefined;
+  /**
+   * The payment hash of the invoice that paid the recipient over
+   * Lightning, as the recipient's node records it. Set once completed, if
+   * the provider reports it.
+   */
+  deliveryPaymentHash: string | undefined;
   /**
    * The transaction that refunded the payer.
    */
@@ -10804,6 +10855,7 @@ const FfiConverterTypeGetBridgeStatusResponse = (() => {
         amountOut: FfiConverterOptionalTypeu128.read(from),
         depositTxHash: FfiConverterOptionalString.read(from),
         deliveryTxHash: FfiConverterOptionalString.read(from),
+        deliveryPaymentHash: FfiConverterOptionalString.read(from),
         refundTxHash: FfiConverterOptionalString.read(from),
         errorCode: FfiConverterOptionalString.read(from),
       };
@@ -10816,6 +10868,7 @@ const FfiConverterTypeGetBridgeStatusResponse = (() => {
       FfiConverterOptionalTypeu128.write(value.amountOut, into);
       FfiConverterOptionalString.write(value.depositTxHash, into);
       FfiConverterOptionalString.write(value.deliveryTxHash, into);
+      FfiConverterOptionalString.write(value.deliveryPaymentHash, into);
       FfiConverterOptionalString.write(value.refundTxHash, into);
       FfiConverterOptionalString.write(value.errorCode, into);
     }
@@ -10828,6 +10881,7 @@ const FfiConverterTypeGetBridgeStatusResponse = (() => {
         FfiConverterOptionalTypeu128.allocationSize(value.amountOut) +
         FfiConverterOptionalString.allocationSize(value.depositTxHash) +
         FfiConverterOptionalString.allocationSize(value.deliveryTxHash) +
+        FfiConverterOptionalString.allocationSize(value.deliveryPaymentHash) +
         FfiConverterOptionalString.allocationSize(value.refundTxHash) +
         FfiConverterOptionalString.allocationSize(value.errorCode)
       );
@@ -13903,8 +13957,8 @@ const FfiConverterTypeLogEntry = (() => {
 })();
 
 /**
- * The most a deposit claim may cost: an on-chain part plus an optional share
- * of the deposit amount.
+ * The most a deposit claim may cost: an on-chain part plus an optional fixed
+ * amount and an optional share of the deposit amount.
  */
 export type MaxFee = {
   onchain: MaxOnchainFee;
@@ -13915,13 +13969,19 @@ export type MaxFee = {
    * adds nothing.
    */
   proportionalPpm: /*u32*/ number | undefined;
+  /**
+   * A fixed number of sats added on top of the on-chain part, to allow for a
+   * flat provider fee. It applies to every claim, early ones included. Unset
+   * adds nothing.
+   */
+  fixedSats: /*u64*/ bigint | undefined;
 };
 
 /**
  * Generated factory for {@link MaxFee} record objects.
  */
 export const MaxFee = (() => {
-  const defaults = () => ({ proportionalPpm: undefined });
+  const defaults = () => ({ proportionalPpm: undefined, fixedSats: undefined });
   const create = (() => {
     return uniffiCreateRecord<MaxFee, ReturnType<typeof defaults>>(defaults);
   })();
@@ -13952,16 +14012,19 @@ const FfiConverterTypeMaxFee = (() => {
       return {
         onchain: FfiConverterTypeMaxOnchainFee.read(from),
         proportionalPpm: FfiConverterOptionalUInt32.read(from),
+        fixedSats: FfiConverterOptionalUInt64.read(from),
       };
     }
     write(value: TypeName, into: RustBuffer): void {
       FfiConverterTypeMaxOnchainFee.write(value.onchain, into);
       FfiConverterOptionalUInt32.write(value.proportionalPpm, into);
+      FfiConverterOptionalUInt64.write(value.fixedSats, into);
     }
     allocationSize(value: TypeName): number {
       return (
         FfiConverterTypeMaxOnchainFee.allocationSize(value.onchain) +
-        FfiConverterOptionalUInt32.allocationSize(value.proportionalPpm)
+        FfiConverterOptionalUInt32.allocationSize(value.proportionalPpm) +
+        FfiConverterOptionalUInt64.allocationSize(value.fixedSats)
       );
     }
   }
@@ -14463,8 +14526,9 @@ const FfiConverterTypePasskeyConfig = (() => {
 
 /**
  * A passkey credential from a register or sign-in ceremony.
- * `credential_id` is always set; the attestation fields are
- * populated on registration and absent on sign-in (an assertion
+ * `credential_id` is always set. `user_id` is set on registration, and
+ * on sign-in when the provider surfaces it. The attestation fields
+ * are populated on registration and absent on sign-in (an assertion
  * carries no attestation). Persist `credential_id` to drive
  * `exclude_credentials` / `allow_credentials` on later calls.
  */
@@ -14474,8 +14538,8 @@ export type PasskeyCredential = {
    */
   credentialId: ArrayBuffer;
   /**
-   * `WebAuthn` user handle, provider-minted at registration.
-   * Absent on sign-in.
+   * `WebAuthn` user handle, provider-minted at registration. Absent
+   * on sign-in when the provider does not surface it.
    */
   userId: ArrayBuffer | undefined;
   /**
@@ -16131,7 +16195,8 @@ export type PrepareSendPaymentRequest = {
   paymentRequest: PaymentRequest;
   /**
    * The amount to send.
-   * Optional for payment requests with embedded amounts (e.g., Spark/Bolt11 invoices with amounts).
+   * Optional for payment requests with embedded amounts (e.g., Spark/Bolt11 invoices with amounts),
+   * and for cross-chain routes with a `requested_amount`, which the payment then delivers.
    * Required for Spark addresses, Bitcoin addresses, and amountless invoices.
    * Denominated in satoshis for Bitcoin payments, or token base units for token payments.
    */
@@ -16238,11 +16303,15 @@ export type PrepareSendPaymentResponse = {
    * (including token-to-Bitcoin conversions), or token base units for token payments.
    * When a conversion is present, the input amount is in
    * `conversion_estimate.amount_in`.
+   * A USDC/USDT send requested in sats that the sats balance can't cover
+   * is paid in the Stable Balance token when the route accepts it: the
+   * amount is then in that token's base units, as `token_identifier` shows.
    */
   amount: U128;
   /**
    * Optional token identifier for token payments.
    * Absence indicates that the payment is a Bitcoin payment.
+   * Can name the Stable Balance token for a USDC/USDT send requested in sats.
    */
   tokenIdentifier: string | undefined;
   /**
@@ -17965,17 +18034,17 @@ const FfiConverterTypeRefundDepositResponse = (() => {
  */
 export type RefundPendingConversionsResponse = {
   /**
-   * Conversions successfully refunded this pass.
+   * Conversions recorded as refunded this pass.
    */
   refunded: /*u32*/ number;
   /**
-   * Conversions not clawed back this pass: held back by a safety window, or
-   * found to have executed after all. Only the former are retried.
+   * Conversions not refunded this pass: found delivered, or still in
+   * progress. Those still in progress are retried.
    */
   skipped: /*u32*/ number;
   /**
-   * Conversions whose clawback did not complete this pass (rejected or
-   * errored; funds not returned). The next pass will retry them.
+   * Conversions that failed without their funds coming back, or whose pass
+   * errored. The next pass retries them.
    */
   failed: /*u32*/ number;
 };
@@ -19528,8 +19597,8 @@ export type SignInResponse = {
    * The credential the user signed in with, when the underlying
    * [`PrfProvider`] surfaces it. `None` for providers that don't
    * expose this signal (CLI / file-backed / hardware). Only
-   * `credential_id` is set: a sign-in assertion carries no
-   * attestation.
+   * `credential_id` and, when the provider surfaces it, `user_id`
+   * are set: a sign-in assertion carries no attestation.
    */
   credential: PasskeyCredential | undefined;
 };
@@ -20687,7 +20756,8 @@ export type StableBalanceConfig = {
   /**
    * Maximum slippage in basis points (1/100 of a percent).
    *
-   * Defaults to 10 bps (0.1%) if not set.
+   * Defaults to 10 bps (0.1%) if not set. On mainnet it must be at least
+   * 10 bps.
    */
   maxSlippageBps: /*u32*/ number | undefined;
 };
@@ -20835,6 +20905,11 @@ export type StorageListPaymentsRequest = {
   statusFilter: Array<PaymentStatus> | undefined;
   assetFilter: AssetFilter | undefined;
   paymentDetailsFilter: Array<StoragePaymentDetailsFilter> | undefined;
+  /**
+   * Only payments whose own conversion status, the one stored with their
+   * metadata, is one of these. Unset, the status is not filtered on.
+   */
+  conversionStatusFilter: Array<ConversionStatus> | undefined;
   fromTimestamp: /*u64*/ bigint | undefined;
   toTimestamp: /*u64*/ bigint | undefined;
   offset: /*u32*/ number | undefined;
@@ -20851,6 +20926,7 @@ export const StorageListPaymentsRequest = (() => {
     statusFilter: undefined,
     assetFilter: undefined,
     paymentDetailsFilter: undefined,
+    conversionStatusFilter: undefined,
     fromTimestamp: undefined,
     toTimestamp: undefined,
     offset: undefined,
@@ -20894,6 +20970,8 @@ const FfiConverterTypeStorageListPaymentsRequest = (() => {
         assetFilter: FfiConverterOptionalTypeAssetFilter.read(from),
         paymentDetailsFilter:
           FfiConverterOptionalArrayTypeStoragePaymentDetailsFilter.read(from),
+        conversionStatusFilter:
+          FfiConverterOptionalArrayTypeConversionStatus.read(from),
         fromTimestamp: FfiConverterOptionalUInt64.read(from),
         toTimestamp: FfiConverterOptionalUInt64.read(from),
         offset: FfiConverterOptionalUInt32.read(from),
@@ -20910,6 +20988,10 @@ const FfiConverterTypeStorageListPaymentsRequest = (() => {
       FfiConverterOptionalTypeAssetFilter.write(value.assetFilter, into);
       FfiConverterOptionalArrayTypeStoragePaymentDetailsFilter.write(
         value.paymentDetailsFilter,
+        into
+      );
+      FfiConverterOptionalArrayTypeConversionStatus.write(
+        value.conversionStatusFilter,
         into
       );
       FfiConverterOptionalUInt64.write(value.fromTimestamp, into);
@@ -20929,6 +21011,9 @@ const FfiConverterTypeStorageListPaymentsRequest = (() => {
         FfiConverterOptionalTypeAssetFilter.allocationSize(value.assetFilter) +
         FfiConverterOptionalArrayTypeStoragePaymentDetailsFilter.allocationSize(
           value.paymentDetailsFilter
+        ) +
+        FfiConverterOptionalArrayTypeConversionStatus.allocationSize(
+          value.conversionStatusFilter
         ) +
         FfiConverterOptionalUInt64.allocationSize(value.fromTimestamp) +
         FfiConverterOptionalUInt64.allocationSize(value.toTimestamp) +
@@ -22877,13 +22962,18 @@ export type WalletSetup = {
    * does not surface it.
    */
   credentialId: ArrayBuffer | undefined;
+  /**
+   * `WebAuthn` user handle of that credential. Absent when the
+   * provider does not surface it.
+   */
+  userId: ArrayBuffer | undefined;
 };
 
 /**
  * Generated factory for {@link WalletSetup} record objects.
  */
 export const WalletSetup = (() => {
-  const defaults = () => ({});
+  const defaults = () => ({ userId: undefined });
   const create = (() => {
     return uniffiCreateRecord<WalletSetup, ReturnType<typeof defaults>>(
       defaults
@@ -22916,16 +23006,19 @@ const FfiConverterTypeWalletSetup = (() => {
       return {
         wallet: FfiConverterTypeWallet.read(from),
         credentialId: FfiConverterOptionalArrayBuffer.read(from),
+        userId: FfiConverterOptionalArrayBuffer.read(from),
       };
     }
     write(value: TypeName, into: RustBuffer): void {
       FfiConverterTypeWallet.write(value.wallet, into);
       FfiConverterOptionalArrayBuffer.write(value.credentialId, into);
+      FfiConverterOptionalArrayBuffer.write(value.userId, into);
     }
     allocationSize(value: TypeName): number {
       return (
         FfiConverterTypeWallet.allocationSize(value.wallet) +
-        FfiConverterOptionalArrayBuffer.allocationSize(value.credentialId)
+        FfiConverterOptionalArrayBuffer.allocationSize(value.credentialId) +
+        FfiConverterOptionalArrayBuffer.allocationSize(value.userId)
       );
     }
   }
@@ -23528,7 +23621,8 @@ const FfiConverterTypeAmount = (() => {
  */
 export enum AmountAdjustmentReason {
   /**
-   * The amount was increased to meet the minimum conversion limit.
+   * The amount was increased to meet the minimum conversion limit. When the
+   * balance is under that limit, the conversion fails instead.
    */
   FlooredToMinLimit,
   /**
@@ -24229,6 +24323,159 @@ const FfiConverterTypeBitcoinNetwork = (() => {
   return new FFIConverter();
 })();
 
+// Enum: Bolt11InvoiceDescription
+export enum Bolt11InvoiceDescription_Tags {
+  Memo = 'Memo',
+  Hash = 'Hash',
+}
+/**
+ * What a BOLT11 invoice carries as its description.
+ */
+export const Bolt11InvoiceDescription = (() => {
+  type Memo__interface = {
+    tag: Bolt11InvoiceDescription_Tags.Memo;
+    inner: Readonly<{ memo: string }>;
+  };
+
+  /**
+   * A text description, shown to the payer.
+   */
+  class Memo_ extends UniffiEnum implements Memo__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Bolt11InvoiceDescription';
+    readonly tag = Bolt11InvoiceDescription_Tags.Memo;
+    readonly inner: Readonly<{ memo: string }>;
+    constructor(inner: { memo: string }) {
+      super('Bolt11InvoiceDescription', 'Memo');
+      this.inner = Object.freeze(inner);
+    }
+
+    static new(inner: { memo: string }): Memo_ {
+      return new Memo_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Memo_ {
+      return obj.tag === Bolt11InvoiceDescription_Tags.Memo;
+    }
+  }
+
+  type Hash__interface = {
+    tag: Bolt11InvoiceDescription_Tags.Hash;
+    inner: Readonly<{ hash: string }>;
+  };
+
+  /**
+   * The hex-encoded SHA-256 (32 bytes) of a description the payer gets
+   * elsewhere. For an LNURL-pay (LUD-06) invoice, the SHA-256 of the
+   * metadata sent to the payer.
+   */
+  class Hash_ extends UniffiEnum implements Hash__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Bolt11InvoiceDescription';
+    readonly tag = Bolt11InvoiceDescription_Tags.Hash;
+    readonly inner: Readonly<{ hash: string }>;
+    constructor(inner: { hash: string }) {
+      super('Bolt11InvoiceDescription', 'Hash');
+      this.inner = Object.freeze(inner);
+    }
+
+    static new(inner: { hash: string }): Hash_ {
+      return new Hash_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Hash_ {
+      return obj.tag === Bolt11InvoiceDescription_Tags.Hash;
+    }
+  }
+
+  function instanceOf(obj: any): obj is Bolt11InvoiceDescription {
+    return obj[uniffiTypeNameSymbol] === 'Bolt11InvoiceDescription';
+  }
+
+  return Object.freeze({
+    instanceOf,
+    Memo: Memo_,
+    Hash: Hash_,
+  });
+})();
+
+/**
+ * What a BOLT11 invoice carries as its description.
+ */
+
+export type Bolt11InvoiceDescription = InstanceType<
+  (typeof Bolt11InvoiceDescription)[keyof Omit<
+    typeof Bolt11InvoiceDescription,
+    'instanceOf'
+  >]
+>;
+
+// FfiConverter for enum Bolt11InvoiceDescription
+const FfiConverterTypeBolt11InvoiceDescription = (() => {
+  const ordinalConverter = FfiConverterInt32;
+  type TypeName = Bolt11InvoiceDescription;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    read(from: RustBuffer): TypeName {
+      switch (ordinalConverter.read(from)) {
+        case 1:
+          return new Bolt11InvoiceDescription.Memo({
+            memo: FfiConverterString.read(from),
+          });
+        case 2:
+          return new Bolt11InvoiceDescription.Hash({
+            hash: FfiConverterString.read(from),
+          });
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    write(value: TypeName, into: RustBuffer): void {
+      switch (value.tag) {
+        case Bolt11InvoiceDescription_Tags.Memo: {
+          ordinalConverter.write(1, into);
+          const inner = value.inner;
+          FfiConverterString.write(inner.memo, into);
+          return;
+        }
+        case Bolt11InvoiceDescription_Tags.Hash: {
+          ordinalConverter.write(2, into);
+          const inner = value.inner;
+          FfiConverterString.write(inner.hash, into);
+          return;
+        }
+        default:
+          // Throwing from here means that Bolt11InvoiceDescription_Tags hasn't matched an ordinal.
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    allocationSize(value: TypeName): number {
+      switch (value.tag) {
+        case Bolt11InvoiceDescription_Tags.Memo: {
+          const inner = value.inner;
+          let size = ordinalConverter.allocationSize(1);
+          size += FfiConverterString.allocationSize(inner.memo);
+          return size;
+        }
+        case Bolt11InvoiceDescription_Tags.Hash: {
+          const inner = value.inner;
+          let size = ordinalConverter.allocationSize(2);
+          size += FfiConverterString.allocationSize(inner.hash);
+          return size;
+        }
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+  }
+  return new FFIConverter();
+})();
+
 /**
  * The side of a [`BridgeRoutePair`] whose base units an amount is in.
  */
@@ -24278,10 +24525,11 @@ const FfiConverterTypeBridgeAmountSide = (() => {
 export enum BridgeStatus {
   /**
    * The bridge was created, and the provider hasn't registered a payment
-   * yet. A payment over Lightning can take several minutes to register. A
-   * bridge from Cash App becomes `Expired` once it can no longer be paid.
-   * Other unpaid bridges stay `Created` after their `expires_at`, and a
-   * late deposit on another chain may still be accepted at a new price.
+   * yet. It stays `Created` after its `expires_at`, because a late payment
+   * may still be accepted at a new price. An unpaid Lightning bridge
+   * usually reads `Expired` about six and a half hours after its invoice
+   * expires, but it can stay `Created`: stop polling by then, taking the
+   * invoice's expiry from the BOLT11 in `info.deposit_address`.
    */
   Created,
   /**
@@ -24307,7 +24555,11 @@ export enum BridgeStatus {
    */
   Failed,
   /**
-   * The bridge can no longer be paid, and nobody paid it.
+   * The bridge can no longer be paid, and nobody paid it. An unpaid
+   * Lightning bridge usually reads `Expired` about six and a half hours
+   * after its invoice expires, but it can stay `Created`: stop polling by
+   * then, taking the invoice's expiry from the BOLT11 in
+   * `info.deposit_address`. Other unpaid bridges can stay `Created`.
    */
   Expired,
 }
@@ -24539,6 +24791,7 @@ const FfiConverterTypeBuildTransferPackageOptions = (() => {
 export enum BuyBitcoinRequest_Tags {
   Moonpay = 'Moonpay',
   CashApp = 'CashApp',
+  MtPelerin = 'MtPelerin',
 }
 /**
  * The available providers for buying Bitcoin
@@ -24645,6 +24898,50 @@ export const BuyBitcoinRequest = (() => {
     }
   }
 
+  type MtPelerin__interface = {
+    tag: BuyBitcoinRequest_Tags.MtPelerin;
+    inner: Readonly<{ amount: MtPelerinAmount }>;
+  };
+
+  /**
+   * Mt Pelerin: Fiat purchase delivered over Lightning to the wallet's
+   * Lightning address, which must be registered. Only available on
+   * mainnet. The URL carries a signature by the wallet's identity key
+   * that proves the wallet owns the address, so Mt Pelerin learns the
+   * wallet's identity public key.
+   */
+  class MtPelerin_ extends UniffiEnum implements MtPelerin__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'BuyBitcoinRequest';
+    readonly tag = BuyBitcoinRequest_Tags.MtPelerin;
+    readonly inner: Readonly<{ amount: MtPelerinAmount }>;
+    constructor(inner: {
+      /**
+       * The amount to prefill the purchase with, on one side of the
+       * trade. The user can change it in Mt Pelerin's widget.
+       */ amount: MtPelerinAmount;
+    }) {
+      super('BuyBitcoinRequest', 'MtPelerin');
+      this.inner = Object.freeze(inner);
+    }
+
+    static new(inner: {
+      /**
+       * The amount to prefill the purchase with, on one side of the
+       * trade. The user can change it in Mt Pelerin's widget.
+       */ amount: MtPelerinAmount;
+    }): MtPelerin_ {
+      return new MtPelerin_(inner);
+    }
+
+    static instanceOf(obj: any): obj is MtPelerin_ {
+      return obj.tag === BuyBitcoinRequest_Tags.MtPelerin;
+    }
+  }
+
   function instanceOf(obj: any): obj is BuyBitcoinRequest {
     return obj[uniffiTypeNameSymbol] === 'BuyBitcoinRequest';
   }
@@ -24653,6 +24950,7 @@ export const BuyBitcoinRequest = (() => {
     instanceOf,
     Moonpay: Moonpay_,
     CashApp: CashApp_,
+    MtPelerin: MtPelerin_,
   });
 })();
 
@@ -24683,6 +24981,10 @@ const FfiConverterTypeBuyBitcoinRequest = (() => {
           return new BuyBitcoinRequest.CashApp({
             amountSats: FfiConverterUInt64.read(from),
           });
+        case 3:
+          return new BuyBitcoinRequest.MtPelerin({
+            amount: FfiConverterTypeMtPelerinAmount.read(from),
+          });
         default:
           throw new UniffiInternalError.UnexpectedEnumCase();
       }
@@ -24700,6 +25002,12 @@ const FfiConverterTypeBuyBitcoinRequest = (() => {
           ordinalConverter.write(2, into);
           const inner = value.inner;
           FfiConverterUInt64.write(inner.amountSats, into);
+          return;
+        }
+        case BuyBitcoinRequest_Tags.MtPelerin: {
+          ordinalConverter.write(3, into);
+          const inner = value.inner;
+          FfiConverterTypeMtPelerinAmount.write(inner.amount, into);
           return;
         }
         default:
@@ -24722,6 +25030,12 @@ const FfiConverterTypeBuyBitcoinRequest = (() => {
           const inner = value.inner;
           let size = ordinalConverter.allocationSize(2);
           size += FfiConverterUInt64.allocationSize(inner.amountSats);
+          return size;
+        }
+        case BuyBitcoinRequest_Tags.MtPelerin: {
+          const inner = value.inner;
+          let size = ordinalConverter.allocationSize(3);
+          size += FfiConverterTypeMtPelerinAmount.allocationSize(inner.amount);
           return size;
         }
         default:
@@ -25674,11 +25988,12 @@ export enum ConversionFilter {
    */
   OrchestraPending,
   /**
-   * Boltz reverse swaps that have not yet reached a terminal state. Lives on
-   * the Lightning leg (the hold-invoice pay), so it is selected via the
-   * [`StoragePaymentDetailsFilter::Lightning`] filter.
+   * AMM conversion legs that have not settled: `Pending` or
+   * `RefundNeeded`. Unlike the other filters it also lists nested
+   * payments, since a conversion's legs usually sit under the payment
+   * they serve.
    */
-  BoltzPending,
+  AmmUnsettled,
 }
 
 const FfiConverterTypeConversionFilter = (() => {
@@ -25692,7 +26007,7 @@ const FfiConverterTypeConversionFilter = (() => {
         case 2:
           return ConversionFilter.OrchestraPending;
         case 3:
-          return ConversionFilter.BoltzPending;
+          return ConversionFilter.AmmUnsettled;
         default:
           throw new UniffiInternalError.UnexpectedEnumCase();
       }
@@ -25703,7 +26018,7 @@ const FfiConverterTypeConversionFilter = (() => {
           return ordinalConverter.write(1, into);
         case ConversionFilter.OrchestraPending:
           return ordinalConverter.write(2, into);
-        case ConversionFilter.BoltzPending:
+        case ConversionFilter.AmmUnsettled:
           return ordinalConverter.write(3, into);
       }
     }
@@ -25725,7 +26040,8 @@ export enum ConversionInfo_Tags {
  * involves a swap or cross-chain bridge in addition to the on-Spark transfer.
  *
  * The variant identifies which provider handled the conversion:
- * - [`ConversionInfo::Amm`] for Spark token swaps via Flashnet AMM pools.
+ * - [`ConversionInfo::Amm`] for Spark token swaps on Flashnet's AMM, placed
+ * directly or through Flashnet Orchestra.
  * - [`ConversionInfo::Orchestra`] for cross-chain transfers via Flashnet
  * Orchestra, in either direction (Spark → external chain, or external
  * chain → Spark).
@@ -25746,7 +26062,8 @@ export const ConversionInfo = (() => {
   };
 
   /**
-   * AMM (Flashnet pool-based) conversion — Spark ↔ Spark token swaps.
+   * AMM conversion between BTC and a token on Spark, placed directly with
+   * Flashnet's pools or through Flashnet Orchestra.
    */
   class Amm_ extends UniffiEnum implements Amm__interface {
     /**
@@ -25766,7 +26083,8 @@ export const ConversionInfo = (() => {
     }>;
     constructor(inner: {
       /**
-       * The pool id associated with the conversion
+       * The Flashnet pool that ran the conversion, or `orchestra:<quote id>`
+       * for a conversion placed through Orchestra.
        */ poolId: string;
       /**
        * The conversion id shared by both sides of the conversion
@@ -25787,6 +26105,8 @@ export const ConversionInfo = (() => {
       /**
        * How the swap departed from the signed terms, if it did. Set on a
        * conversion that completed without delivering what was signed for.
+       * Only conversions through the Flashnet AMM set it: Orchestra fails
+       * and refunds an order rather than deliver short.
        */ degradation: SwapDegradation | undefined;
     }) {
       super('ConversionInfo', 'Amm');
@@ -25795,7 +26115,8 @@ export const ConversionInfo = (() => {
 
     static new(inner: {
       /**
-       * The pool id associated with the conversion
+       * The Flashnet pool that ran the conversion, or `orchestra:<quote id>`
+       * for a conversion placed through Orchestra.
        */ poolId: string;
       /**
        * The conversion id shared by both sides of the conversion
@@ -25816,6 +26137,8 @@ export const ConversionInfo = (() => {
       /**
        * How the swap departed from the signed terms, if it did. Set on a
        * conversion that completed without delivering what was signed for.
+       * Only conversions through the Flashnet AMM set it: Orchestra fails
+       * and refunds an order rather than deliver short.
        */ degradation: SwapDegradation | undefined;
     }): Amm_ {
       return new Amm_(inner);
@@ -25916,7 +26239,9 @@ export const ConversionInfo = (() => {
       /**
        * Amount paid in, in `asset` base units. On a send it is the Spark
        * amount expressed in `asset` via the rate the SDK used at prepare
-       * time. On a receive it is the deposit the sender made on `chain`.
+       * time, or `estimated_out` when `asset` isn't a USD stablecoin, which
+       * the SDK has no rate for. On a receive it is the deposit the sender
+       * made on `chain`.
        */ assetAmountIn: U128 | undefined;
       /**
        * Estimated amount delivered to the receiving end, frozen at prepare
@@ -25942,6 +26267,9 @@ export const ConversionInfo = (() => {
       /**
        * Best-available total fee, in `asset` base units.
        * Prepare-time estimate while pending, realized fee when Completed.
+       * On a send of an `asset` that isn't a USD stablecoin, it is zero while
+       * pending and, once Completed, only the amount delivered short of
+       * `estimated_out`. The provider's fee is in `service_fee_amount`.
        */ feeAmount: U128 | undefined;
       /**
        * Orchestra service fee, including the partner fee when one is set.
@@ -25993,7 +26321,9 @@ export const ConversionInfo = (() => {
       /**
        * Amount paid in, in `asset` base units. On a send it is the Spark
        * amount expressed in `asset` via the rate the SDK used at prepare
-       * time. On a receive it is the deposit the sender made on `chain`.
+       * time, or `estimated_out` when `asset` isn't a USD stablecoin, which
+       * the SDK has no rate for. On a receive it is the deposit the sender
+       * made on `chain`.
        */ assetAmountIn: U128 | undefined;
       /**
        * Estimated amount delivered to the receiving end, frozen at prepare
@@ -26019,6 +26349,9 @@ export const ConversionInfo = (() => {
       /**
        * Best-available total fee, in `asset` base units.
        * Prepare-time estimate while pending, realized fee when Completed.
+       * On a send of an `asset` that isn't a USD stablecoin, it is zero while
+       * pending and, once Completed, only the amount delivered short of
+       * `estimated_out`. The provider's fee is in `service_fee_amount`.
        */ feeAmount: U128 | undefined;
       /**
        * Orchestra service fee, including the partner fee when one is set.
@@ -26073,9 +26406,6 @@ export const ConversionInfo = (() => {
 
   /**
    * Boltz reverse swap: cross-chain conversion via Lightning hold invoice.
-   *
-   * The swap's secrets and lifecycle state live on the synced Boltz swap row
-   * keyed by `swap_id`, which also drives cross-instance recovery.
    */
   class Boltz_ extends UniffiEnum implements Boltz__interface {
     /**
@@ -26266,7 +26596,8 @@ export const ConversionInfo = (() => {
  * involves a swap or cross-chain bridge in addition to the on-Spark transfer.
  *
  * The variant identifies which provider handled the conversion:
- * - [`ConversionInfo::Amm`] for Spark token swaps via Flashnet AMM pools.
+ * - [`ConversionInfo::Amm`] for Spark token swaps on Flashnet's AMM, placed
+ * directly or through Flashnet Orchestra.
  * - [`ConversionInfo::Orchestra`] for cross-chain transfers via Flashnet
  * Orchestra, in either direction (Spark → external chain, or external
  * chain → Spark).
@@ -26521,7 +26852,8 @@ const FfiConverterTypeConversionInfo = (() => {
  */
 export enum ConversionProvider {
   /**
-   * AMM (Flashnet pool) conversion between token and BTC on Spark
+   * AMM conversion between a token and BTC on Spark, on Flashnet's pools
+   * directly or through Flashnet Orchestra
    */
   Amm,
   /**
@@ -27766,6 +28098,156 @@ const FfiConverterTypeCrossChainAddressFamily = (() => {
     }
     allocationSize(value: TypeName): number {
       return ordinalConverter.allocationSize(0);
+    }
+  }
+  return new FFIConverter();
+})();
+
+// Enum: CrossChainAmount
+export enum CrossChainAmount_Tags {
+  BaseUnits = 'BaseUnits',
+  Decimal = 'Decimal',
+}
+/**
+ * An amount requested by a cross-chain URI, in the unit the URI gives it.
+ */
+export const CrossChainAmount = (() => {
+  type BaseUnits__interface = {
+    tag: CrossChainAmount_Tags.BaseUnits;
+    inner: Readonly<{ amount: U128 }>;
+  };
+
+  /**
+   * In the asset's base units, as EIP-681 gives it.
+   */
+  class BaseUnits_ extends UniffiEnum implements BaseUnits__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'CrossChainAmount';
+    readonly tag = CrossChainAmount_Tags.BaseUnits;
+    readonly inner: Readonly<{ amount: U128 }>;
+    constructor(inner: { amount: U128 }) {
+      super('CrossChainAmount', 'BaseUnits');
+      this.inner = Object.freeze(inner);
+    }
+
+    static new(inner: { amount: U128 }): BaseUnits_ {
+      return new BaseUnits_(inner);
+    }
+
+    static instanceOf(obj: any): obj is BaseUnits_ {
+      return obj.tag === CrossChainAmount_Tags.BaseUnits;
+    }
+  }
+
+  type Decimal__interface = {
+    tag: CrossChainAmount_Tags.Decimal;
+    inner: Readonly<{ amount: string }>;
+  };
+
+  /**
+   * A decimal number of the asset itself (USDC, SOL), as the URI writes it:
+   * `"5.50"`. Solana Pay and Tron URIs give it, as does an EVM URI's
+   * `amount=`.
+   */
+  class Decimal_ extends UniffiEnum implements Decimal__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'CrossChainAmount';
+    readonly tag = CrossChainAmount_Tags.Decimal;
+    readonly inner: Readonly<{ amount: string }>;
+    constructor(inner: { amount: string }) {
+      super('CrossChainAmount', 'Decimal');
+      this.inner = Object.freeze(inner);
+    }
+
+    static new(inner: { amount: string }): Decimal_ {
+      return new Decimal_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Decimal_ {
+      return obj.tag === CrossChainAmount_Tags.Decimal;
+    }
+  }
+
+  function instanceOf(obj: any): obj is CrossChainAmount {
+    return obj[uniffiTypeNameSymbol] === 'CrossChainAmount';
+  }
+
+  return Object.freeze({
+    instanceOf,
+    BaseUnits: BaseUnits_,
+    Decimal: Decimal_,
+  });
+})();
+
+/**
+ * An amount requested by a cross-chain URI, in the unit the URI gives it.
+ */
+
+export type CrossChainAmount = InstanceType<
+  (typeof CrossChainAmount)[keyof Omit<typeof CrossChainAmount, 'instanceOf'>]
+>;
+
+// FfiConverter for enum CrossChainAmount
+const FfiConverterTypeCrossChainAmount = (() => {
+  const ordinalConverter = FfiConverterInt32;
+  type TypeName = CrossChainAmount;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    read(from: RustBuffer): TypeName {
+      switch (ordinalConverter.read(from)) {
+        case 1:
+          return new CrossChainAmount.BaseUnits({
+            amount: FfiConverterTypeu128.read(from),
+          });
+        case 2:
+          return new CrossChainAmount.Decimal({
+            amount: FfiConverterString.read(from),
+          });
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    write(value: TypeName, into: RustBuffer): void {
+      switch (value.tag) {
+        case CrossChainAmount_Tags.BaseUnits: {
+          ordinalConverter.write(1, into);
+          const inner = value.inner;
+          FfiConverterTypeu128.write(inner.amount, into);
+          return;
+        }
+        case CrossChainAmount_Tags.Decimal: {
+          ordinalConverter.write(2, into);
+          const inner = value.inner;
+          FfiConverterString.write(inner.amount, into);
+          return;
+        }
+        default:
+          // Throwing from here means that CrossChainAmount_Tags hasn't matched an ordinal.
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    allocationSize(value: TypeName): number {
+      switch (value.tag) {
+        case CrossChainAmount_Tags.BaseUnits: {
+          const inner = value.inner;
+          let size = ordinalConverter.allocationSize(1);
+          size += FfiConverterTypeu128.allocationSize(inner.amount);
+          return size;
+        }
+        case CrossChainAmount_Tags.Decimal: {
+          const inner = value.inner;
+          let size = ordinalConverter.allocationSize(2);
+          size += FfiConverterString.allocationSize(inner.amount);
+          return size;
+        }
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
     }
   }
   return new FFIConverter();
@@ -31678,6 +32160,178 @@ const FfiConverterTypeMoonpayDelivery = (() => {
   return new FFIConverter();
 })();
 
+// Enum: MtPelerinAmount
+export enum MtPelerinAmount_Tags {
+  Destination = 'Destination',
+  Source = 'Source',
+}
+/**
+ * One side of a Mt Pelerin purchase, to prefill. Mt Pelerin works out the
+ * other side from its exchange rate and fees.
+ */
+export const MtPelerinAmount = (() => {
+  type Destination__interface = {
+    tag: MtPelerinAmount_Tags.Destination;
+    inner: Readonly<{ amountSats: /*u64*/ bigint }>;
+  };
+
+  /**
+   * The sats Mt Pelerin sends to the wallet's Lightning address. Must be
+   * non-zero.
+   */
+  class Destination_ extends UniffiEnum implements Destination__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'MtPelerinAmount';
+    readonly tag = MtPelerinAmount_Tags.Destination;
+    readonly inner: Readonly<{ amountSats: /*u64*/ bigint }>;
+    constructor(inner: { amountSats: /*u64*/ bigint }) {
+      super('MtPelerinAmount', 'Destination');
+      this.inner = Object.freeze(inner);
+    }
+
+    static new(inner: { amountSats: /*u64*/ bigint }): Destination_ {
+      return new Destination_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Destination_ {
+      return obj.tag === MtPelerinAmount_Tags.Destination;
+    }
+  }
+
+  type Source__interface = {
+    tag: MtPelerinAmount_Tags.Source;
+    inner: Readonly<{ amount: /*u64*/ bigint; currency: string }>;
+  };
+
+  /**
+   * The fiat the user pays.
+   */
+  class Source_ extends UniffiEnum implements Source__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'MtPelerinAmount';
+    readonly tag = MtPelerinAmount_Tags.Source;
+    readonly inner: Readonly<{ amount: /*u64*/ bigint; currency: string }>;
+    constructor(inner: {
+      /**
+       * Amount in whole units of `currency`, so `100` with `EUR` is
+       * 100 EUR. Must be non-zero.
+       */ amount: /*u64*/ bigint;
+      /**
+       * Code of a currency Mt Pelerin sells bitcoin for, such as `EUR`, in
+       * any letter case. For any other code, `buy_bitcoin` returns an error.
+       */ currency: string;
+    }) {
+      super('MtPelerinAmount', 'Source');
+      this.inner = Object.freeze(inner);
+    }
+
+    static new(inner: {
+      /**
+       * Amount in whole units of `currency`, so `100` with `EUR` is
+       * 100 EUR. Must be non-zero.
+       */ amount: /*u64*/ bigint;
+      /**
+       * Code of a currency Mt Pelerin sells bitcoin for, such as `EUR`, in
+       * any letter case. For any other code, `buy_bitcoin` returns an error.
+       */ currency: string;
+    }): Source_ {
+      return new Source_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Source_ {
+      return obj.tag === MtPelerinAmount_Tags.Source;
+    }
+  }
+
+  function instanceOf(obj: any): obj is MtPelerinAmount {
+    return obj[uniffiTypeNameSymbol] === 'MtPelerinAmount';
+  }
+
+  return Object.freeze({
+    instanceOf,
+    Destination: Destination_,
+    Source: Source_,
+  });
+})();
+
+/**
+ * One side of a Mt Pelerin purchase, to prefill. Mt Pelerin works out the
+ * other side from its exchange rate and fees.
+ */
+
+export type MtPelerinAmount = InstanceType<
+  (typeof MtPelerinAmount)[keyof Omit<typeof MtPelerinAmount, 'instanceOf'>]
+>;
+
+// FfiConverter for enum MtPelerinAmount
+const FfiConverterTypeMtPelerinAmount = (() => {
+  const ordinalConverter = FfiConverterInt32;
+  type TypeName = MtPelerinAmount;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    read(from: RustBuffer): TypeName {
+      switch (ordinalConverter.read(from)) {
+        case 1:
+          return new MtPelerinAmount.Destination({
+            amountSats: FfiConverterUInt64.read(from),
+          });
+        case 2:
+          return new MtPelerinAmount.Source({
+            amount: FfiConverterUInt64.read(from),
+            currency: FfiConverterString.read(from),
+          });
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    write(value: TypeName, into: RustBuffer): void {
+      switch (value.tag) {
+        case MtPelerinAmount_Tags.Destination: {
+          ordinalConverter.write(1, into);
+          const inner = value.inner;
+          FfiConverterUInt64.write(inner.amountSats, into);
+          return;
+        }
+        case MtPelerinAmount_Tags.Source: {
+          ordinalConverter.write(2, into);
+          const inner = value.inner;
+          FfiConverterUInt64.write(inner.amount, into);
+          FfiConverterString.write(inner.currency, into);
+          return;
+        }
+        default:
+          // Throwing from here means that MtPelerinAmount_Tags hasn't matched an ordinal.
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    allocationSize(value: TypeName): number {
+      switch (value.tag) {
+        case MtPelerinAmount_Tags.Destination: {
+          const inner = value.inner;
+          let size = ordinalConverter.allocationSize(1);
+          size += FfiConverterUInt64.allocationSize(inner.amountSats);
+          return size;
+        }
+        case MtPelerinAmount_Tags.Source: {
+          const inner = value.inner;
+          let size = ordinalConverter.allocationSize(2);
+          size += FfiConverterUInt64.allocationSize(inner.amount);
+          size += FfiConverterString.allocationSize(inner.currency);
+          return size;
+        }
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+  }
+  return new FFIConverter();
+})();
+
 export enum Network {
   Mainnet,
   Regtest,
@@ -34139,7 +34793,10 @@ export const PaymentRequest = (() => {
 
   /**
    * Cross-chain send with a selected route from `get_cross_chain_routes()`.
-   * Amount comes from `PrepareSendPaymentRequest.amount`, not here.
+   * Amount comes from `PrepareSendPaymentRequest.amount`, or when that is
+   * unset, from the route's `requested_amount`, which the SDK converts to
+   * the asset paid with. The route must come from a listing for this
+   * recipient, since its `requested_amount` is theirs.
    */
   class CrossChain_ extends UniffiEnum implements CrossChain__interface {
     /**
@@ -35638,7 +36295,7 @@ export const ReceivePaymentMethod = (() => {
   type Bolt11Invoice__interface = {
     tag: ReceivePaymentMethod_Tags.Bolt11Invoice;
     inner: Readonly<{
-      description: string;
+      description: Bolt11InvoiceDescription;
       amountSats: /*u64*/ bigint | undefined;
       expirySecs: /*u32*/ number | undefined;
       paymentHash: string | undefined;
@@ -35655,7 +36312,7 @@ export const ReceivePaymentMethod = (() => {
     readonly [uniffiTypeNameSymbol] = 'ReceivePaymentMethod';
     readonly tag = ReceivePaymentMethod_Tags.Bolt11Invoice;
     readonly inner: Readonly<{
-      description: string;
+      description: Bolt11InvoiceDescription;
       amountSats: /*u64*/ bigint | undefined;
       expirySecs: /*u32*/ number | undefined;
       paymentHash: string | undefined;
@@ -35663,7 +36320,7 @@ export const ReceivePaymentMethod = (() => {
       preimage: string | undefined;
     }>;
     constructor(inner: {
-      description: string;
+      description: Bolt11InvoiceDescription;
       amountSats: /*u64*/ bigint | undefined;
       /**
        * The expiry of the invoice as a duration in seconds
@@ -35691,7 +36348,7 @@ export const ReceivePaymentMethod = (() => {
     }
 
     static new(inner: {
-      description: string;
+      description: Bolt11InvoiceDescription;
       amountSats: /*u64*/ bigint | undefined;
       /**
        * The expiry of the invoice as a duration in seconds
@@ -35897,7 +36554,7 @@ const FfiConverterTypeReceivePaymentMethod = (() => {
           });
         case 4:
           return new ReceivePaymentMethod.Bolt11Invoice({
-            description: FfiConverterString.read(from),
+            description: FfiConverterTypeBolt11InvoiceDescription.read(from),
             amountSats: FfiConverterOptionalUInt64.read(from),
             expirySecs: FfiConverterOptionalUInt32.read(from),
             paymentHash: FfiConverterOptionalString.read(from),
@@ -35943,7 +36600,10 @@ const FfiConverterTypeReceivePaymentMethod = (() => {
         case ReceivePaymentMethod_Tags.Bolt11Invoice: {
           ordinalConverter.write(4, into);
           const inner = value.inner;
-          FfiConverterString.write(inner.description, into);
+          FfiConverterTypeBolt11InvoiceDescription.write(
+            inner.description,
+            into
+          );
           FfiConverterOptionalUInt64.write(inner.amountSats, into);
           FfiConverterOptionalUInt32.write(inner.expirySecs, into);
           FfiConverterOptionalString.write(inner.paymentHash, into);
@@ -35999,7 +36659,9 @@ const FfiConverterTypeReceivePaymentMethod = (() => {
         case ReceivePaymentMethod_Tags.Bolt11Invoice: {
           const inner = value.inner;
           let size = ordinalConverter.allocationSize(4);
-          size += FfiConverterString.allocationSize(inner.description);
+          size += FfiConverterTypeBolt11InvoiceDescription.allocationSize(
+            inner.description
+          );
           size += FfiConverterOptionalUInt64.allocationSize(inner.amountSats);
           size += FfiConverterOptionalUInt32.allocationSize(inner.expirySecs);
           size += FfiConverterOptionalString.allocationSize(inner.paymentHash);
@@ -36529,6 +37191,7 @@ export enum SdkError_Tags {
   InsufficientFunds = 'InsufficientFunds',
   InvalidUuid = 'InvalidUuid',
   InvalidInput = 'InvalidInput',
+  ConversionAmountOutOfRange = 'ConversionAmountOutOfRange',
   CrossChainAmountOutOfRange = 'CrossChainAmountOutOfRange',
   CrossChainRouteUnavailable = 'CrossChainRouteUnavailable',
   CrossChainDisabled = 'CrossChainDisabled',
@@ -36706,6 +37369,95 @@ export const SdkError = (() => {
     }
 
     static getInner(obj: InvalidInput_): Readonly<[string]> {
+      return obj.inner;
+    }
+  }
+
+  type ConversionAmountOutOfRange__interface = {
+    tag: SdkError_Tags.ConversionAmountOutOfRange;
+    inner: Readonly<{
+      reason: string;
+      tooSmall: boolean;
+      boundAmount: U128 | undefined;
+      docsUrl: string;
+    }>;
+  };
+
+  /**
+   * A token conversion's amount is outside what the conversion provider
+   * accepts, or the balance it converts from is below the minimum.
+   *
+   * The message starts with "Conversion amount is below the minimum" or
+   * "Conversion amount is above the maximum", for bindings that only see
+   * the text.
+   */
+  class ConversionAmountOutOfRange_
+    extends UniffiError
+    implements ConversionAmountOutOfRange__interface
+  {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SdkError';
+    readonly tag = SdkError_Tags.ConversionAmountOutOfRange;
+    readonly inner: Readonly<{
+      reason: string;
+      tooSmall: boolean;
+      boundAmount: U128 | undefined;
+      docsUrl: string;
+    }>;
+    constructor(inner: {
+      reason: string;
+      /**
+       * `true` for an amount below the minimum, `false` for one above the
+       * maximum.
+       */ tooSmall: boolean;
+      /**
+       * The bound, in the base units of the asset converted from, when the
+       * SDK knows it.
+       */ boundAmount: U128 | undefined;
+      /**
+       * Guide section explaining conversion limits.
+       */ docsUrl: string;
+    }) {
+      super('SdkError', 'ConversionAmountOutOfRange');
+      this.inner = Object.freeze(inner);
+    }
+
+    static new(inner: {
+      reason: string;
+      /**
+       * `true` for an amount below the minimum, `false` for one above the
+       * maximum.
+       */ tooSmall: boolean;
+      /**
+       * The bound, in the base units of the asset converted from, when the
+       * SDK knows it.
+       */ boundAmount: U128 | undefined;
+      /**
+       * Guide section explaining conversion limits.
+       */ docsUrl: string;
+    }): ConversionAmountOutOfRange_ {
+      return new ConversionAmountOutOfRange_(inner);
+    }
+
+    static instanceOf(obj: any): obj is ConversionAmountOutOfRange_ {
+      return obj.tag === SdkError_Tags.ConversionAmountOutOfRange;
+    }
+
+    static hasInner(obj: any): obj is ConversionAmountOutOfRange_ {
+      return ConversionAmountOutOfRange_.instanceOf(obj);
+    }
+
+    static getInner(
+      obj: ConversionAmountOutOfRange_
+    ): Readonly<{
+      reason: string;
+      tooSmall: boolean;
+      boundAmount: U128 | undefined;
+      docsUrl: string;
+    }> {
       return obj.inner;
     }
   }
@@ -37653,6 +38405,7 @@ export const SdkError = (() => {
     InsufficientFunds: InsufficientFunds_,
     InvalidUuid: InvalidUuid_,
     InvalidInput: InvalidInput_,
+    ConversionAmountOutOfRange: ConversionAmountOutOfRange_,
     CrossChainAmountOutOfRange: CrossChainAmountOutOfRange_,
     CrossChainRouteUnavailable: CrossChainRouteUnavailable_,
     CrossChainDisabled: CrossChainDisabled_,
@@ -37700,6 +38453,13 @@ const FfiConverterTypeSdkError = (() => {
         case 4:
           return new SdkError.InvalidInput(FfiConverterString.read(from));
         case 5:
+          return new SdkError.ConversionAmountOutOfRange({
+            reason: FfiConverterString.read(from),
+            tooSmall: FfiConverterBool.read(from),
+            boundAmount: FfiConverterOptionalTypeu128.read(from),
+            docsUrl: FfiConverterString.read(from),
+          });
+        case 6:
           return new SdkError.CrossChainAmountOutOfRange({
             reason: FfiConverterString.read(from),
             tooSmall: FfiConverterBool.read(from),
@@ -37707,23 +38467,23 @@ const FfiConverterTypeSdkError = (() => {
             boundUsdCents: FfiConverterOptionalUInt64.read(from),
             docsUrl: FfiConverterString.read(from),
           });
-        case 6:
+        case 7:
           return new SdkError.CrossChainRouteUnavailable({
             reason: FfiConverterString.read(from),
             temporary: FfiConverterBool.read(from),
             docsUrl: FfiConverterString.read(from),
           });
-        case 7:
+        case 8:
           return new SdkError.CrossChainDisabled({
             docsUrl: FfiConverterString.read(from),
           });
-        case 8:
-          return new SdkError.NetworkError(FfiConverterString.read(from));
         case 9:
-          return new SdkError.StorageError(FfiConverterString.read(from));
+          return new SdkError.NetworkError(FfiConverterString.read(from));
         case 10:
-          return new SdkError.ChainServiceError(FfiConverterString.read(from));
+          return new SdkError.StorageError(FfiConverterString.read(from));
         case 11:
+          return new SdkError.ChainServiceError(FfiConverterString.read(from));
+        case 12:
           return new SdkError.MaxDepositClaimFeeExceeded({
             tx: FfiConverterString.read(from),
             vout: FfiConverterUInt32.read(from),
@@ -37731,49 +38491,49 @@ const FfiConverterTypeSdkError = (() => {
             requiredFeeSats: FfiConverterUInt64.read(from),
             docsUrl: FfiConverterString.read(from),
           });
-        case 12:
+        case 13:
           return new SdkError.MissingUtxo({
             tx: FfiConverterString.read(from),
             vout: FfiConverterUInt32.read(from),
           });
-        case 13:
+        case 14:
           return new SdkError.DepositTooSmall({
             tx: FfiConverterString.read(from),
             vout: FfiConverterUInt32.read(from),
             docsUrl: FfiConverterString.read(from),
           });
-        case 14:
+        case 15:
           return new SdkError.DepositClaimInProgress({
             tx: FfiConverterString.read(from),
             vout: FfiConverterUInt32.read(from),
             docsUrl: FfiConverterString.read(from),
           });
-        case 15:
+        case 16:
           return new SdkError.RefundReplacementFeeTooLow({
             pendingFeeSats: FfiConverterUInt64.read(from),
             requiredFeeSats: FfiConverterUInt64.read(from),
             docsUrl: FfiConverterString.read(from),
           });
-        case 16:
-          return new SdkError.LnurlError(FfiConverterString.read(from));
         case 17:
-          return new SdkError.Signer(FfiConverterString.read(from));
+          return new SdkError.LnurlError(FfiConverterString.read(from));
         case 18:
-          return new SdkError.OptimizationAlreadyRunning();
+          return new SdkError.Signer(FfiConverterString.read(from));
         case 19:
-          return new SdkError.OptimizationCancelled();
+          return new SdkError.OptimizationAlreadyRunning();
         case 20:
+          return new SdkError.OptimizationCancelled();
+        case 21:
           return new SdkError.InsufficientCpfpFunds({
             requiredSats: FfiConverterUInt64.read(from),
             docsUrl: FfiConverterString.read(from),
           });
-        case 21:
+        case 22:
           return new SdkError.TokenAllowance({
             reason: FfiConverterTypeTokenAllowanceErrorReason.read(from),
             details: FfiConverterString.read(from),
             docsUrl: FfiConverterString.read(from),
           });
-        case 22:
+        case 23:
           return new SdkError.Generic(FfiConverterString.read(from));
         default:
           throw new UniffiInternalError.UnexpectedEnumCase();
@@ -37805,8 +38565,17 @@ const FfiConverterTypeSdkError = (() => {
           FfiConverterString.write(inner[0], into);
           return;
         }
-        case SdkError_Tags.CrossChainAmountOutOfRange: {
+        case SdkError_Tags.ConversionAmountOutOfRange: {
           ordinalConverter.write(5, into);
+          const inner = value.inner;
+          FfiConverterString.write(inner.reason, into);
+          FfiConverterBool.write(inner.tooSmall, into);
+          FfiConverterOptionalTypeu128.write(inner.boundAmount, into);
+          FfiConverterString.write(inner.docsUrl, into);
+          return;
+        }
+        case SdkError_Tags.CrossChainAmountOutOfRange: {
+          ordinalConverter.write(6, into);
           const inner = value.inner;
           FfiConverterString.write(inner.reason, into);
           FfiConverterBool.write(inner.tooSmall, into);
@@ -37816,7 +38585,7 @@ const FfiConverterTypeSdkError = (() => {
           return;
         }
         case SdkError_Tags.CrossChainRouteUnavailable: {
-          ordinalConverter.write(6, into);
+          ordinalConverter.write(7, into);
           const inner = value.inner;
           FfiConverterString.write(inner.reason, into);
           FfiConverterBool.write(inner.temporary, into);
@@ -37824,31 +38593,31 @@ const FfiConverterTypeSdkError = (() => {
           return;
         }
         case SdkError_Tags.CrossChainDisabled: {
-          ordinalConverter.write(7, into);
+          ordinalConverter.write(8, into);
           const inner = value.inner;
           FfiConverterString.write(inner.docsUrl, into);
           return;
         }
         case SdkError_Tags.NetworkError: {
-          ordinalConverter.write(8, into);
-          const inner = value.inner;
-          FfiConverterString.write(inner[0], into);
-          return;
-        }
-        case SdkError_Tags.StorageError: {
           ordinalConverter.write(9, into);
           const inner = value.inner;
           FfiConverterString.write(inner[0], into);
           return;
         }
-        case SdkError_Tags.ChainServiceError: {
+        case SdkError_Tags.StorageError: {
           ordinalConverter.write(10, into);
           const inner = value.inner;
           FfiConverterString.write(inner[0], into);
           return;
         }
-        case SdkError_Tags.MaxDepositClaimFeeExceeded: {
+        case SdkError_Tags.ChainServiceError: {
           ordinalConverter.write(11, into);
+          const inner = value.inner;
+          FfiConverterString.write(inner[0], into);
+          return;
+        }
+        case SdkError_Tags.MaxDepositClaimFeeExceeded: {
+          ordinalConverter.write(12, into);
           const inner = value.inner;
           FfiConverterString.write(inner.tx, into);
           FfiConverterUInt32.write(inner.vout, into);
@@ -37858,21 +38627,13 @@ const FfiConverterTypeSdkError = (() => {
           return;
         }
         case SdkError_Tags.MissingUtxo: {
-          ordinalConverter.write(12, into);
+          ordinalConverter.write(13, into);
           const inner = value.inner;
           FfiConverterString.write(inner.tx, into);
           FfiConverterUInt32.write(inner.vout, into);
           return;
         }
         case SdkError_Tags.DepositTooSmall: {
-          ordinalConverter.write(13, into);
-          const inner = value.inner;
-          FfiConverterString.write(inner.tx, into);
-          FfiConverterUInt32.write(inner.vout, into);
-          FfiConverterString.write(inner.docsUrl, into);
-          return;
-        }
-        case SdkError_Tags.DepositClaimInProgress: {
           ordinalConverter.write(14, into);
           const inner = value.inner;
           FfiConverterString.write(inner.tx, into);
@@ -37880,8 +38641,16 @@ const FfiConverterTypeSdkError = (() => {
           FfiConverterString.write(inner.docsUrl, into);
           return;
         }
-        case SdkError_Tags.RefundReplacementFeeTooLow: {
+        case SdkError_Tags.DepositClaimInProgress: {
           ordinalConverter.write(15, into);
+          const inner = value.inner;
+          FfiConverterString.write(inner.tx, into);
+          FfiConverterUInt32.write(inner.vout, into);
+          FfiConverterString.write(inner.docsUrl, into);
+          return;
+        }
+        case SdkError_Tags.RefundReplacementFeeTooLow: {
+          ordinalConverter.write(16, into);
           const inner = value.inner;
           FfiConverterUInt64.write(inner.pendingFeeSats, into);
           FfiConverterUInt64.write(inner.requiredFeeSats, into);
@@ -37889,34 +38658,34 @@ const FfiConverterTypeSdkError = (() => {
           return;
         }
         case SdkError_Tags.LnurlError: {
-          ordinalConverter.write(16, into);
-          const inner = value.inner;
-          FfiConverterString.write(inner[0], into);
-          return;
-        }
-        case SdkError_Tags.Signer: {
           ordinalConverter.write(17, into);
           const inner = value.inner;
           FfiConverterString.write(inner[0], into);
           return;
         }
-        case SdkError_Tags.OptimizationAlreadyRunning: {
+        case SdkError_Tags.Signer: {
           ordinalConverter.write(18, into);
+          const inner = value.inner;
+          FfiConverterString.write(inner[0], into);
           return;
         }
-        case SdkError_Tags.OptimizationCancelled: {
+        case SdkError_Tags.OptimizationAlreadyRunning: {
           ordinalConverter.write(19, into);
           return;
         }
-        case SdkError_Tags.InsufficientCpfpFunds: {
+        case SdkError_Tags.OptimizationCancelled: {
           ordinalConverter.write(20, into);
+          return;
+        }
+        case SdkError_Tags.InsufficientCpfpFunds: {
+          ordinalConverter.write(21, into);
           const inner = value.inner;
           FfiConverterUInt64.write(inner.requiredSats, into);
           FfiConverterString.write(inner.docsUrl, into);
           return;
         }
         case SdkError_Tags.TokenAllowance: {
-          ordinalConverter.write(21, into);
+          ordinalConverter.write(22, into);
           const inner = value.inner;
           FfiConverterTypeTokenAllowanceErrorReason.write(inner.reason, into);
           FfiConverterString.write(inner.details, into);
@@ -37924,7 +38693,7 @@ const FfiConverterTypeSdkError = (() => {
           return;
         }
         case SdkError_Tags.Generic: {
-          ordinalConverter.write(22, into);
+          ordinalConverter.write(23, into);
           const inner = value.inner;
           FfiConverterString.write(inner[0], into);
           return;
@@ -37962,9 +38731,20 @@ const FfiConverterTypeSdkError = (() => {
           size += FfiConverterString.allocationSize(inner[0]);
           return size;
         }
-        case SdkError_Tags.CrossChainAmountOutOfRange: {
+        case SdkError_Tags.ConversionAmountOutOfRange: {
           const inner = value.inner;
           let size = ordinalConverter.allocationSize(5);
+          size += FfiConverterString.allocationSize(inner.reason);
+          size += FfiConverterBool.allocationSize(inner.tooSmall);
+          size += FfiConverterOptionalTypeu128.allocationSize(
+            inner.boundAmount
+          );
+          size += FfiConverterString.allocationSize(inner.docsUrl);
+          return size;
+        }
+        case SdkError_Tags.CrossChainAmountOutOfRange: {
+          const inner = value.inner;
+          let size = ordinalConverter.allocationSize(6);
           size += FfiConverterString.allocationSize(inner.reason);
           size += FfiConverterBool.allocationSize(inner.tooSmall);
           size += FfiConverterOptionalTypeu128.allocationSize(
@@ -37978,7 +38758,7 @@ const FfiConverterTypeSdkError = (() => {
         }
         case SdkError_Tags.CrossChainRouteUnavailable: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(6);
+          let size = ordinalConverter.allocationSize(7);
           size += FfiConverterString.allocationSize(inner.reason);
           size += FfiConverterBool.allocationSize(inner.temporary);
           size += FfiConverterString.allocationSize(inner.docsUrl);
@@ -37986,31 +38766,31 @@ const FfiConverterTypeSdkError = (() => {
         }
         case SdkError_Tags.CrossChainDisabled: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(7);
+          let size = ordinalConverter.allocationSize(8);
           size += FfiConverterString.allocationSize(inner.docsUrl);
           return size;
         }
         case SdkError_Tags.NetworkError: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(8);
+          let size = ordinalConverter.allocationSize(9);
           size += FfiConverterString.allocationSize(inner[0]);
           return size;
         }
         case SdkError_Tags.StorageError: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(9);
+          let size = ordinalConverter.allocationSize(10);
           size += FfiConverterString.allocationSize(inner[0]);
           return size;
         }
         case SdkError_Tags.ChainServiceError: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(10);
+          let size = ordinalConverter.allocationSize(11);
           size += FfiConverterString.allocationSize(inner[0]);
           return size;
         }
         case SdkError_Tags.MaxDepositClaimFeeExceeded: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(11);
+          let size = ordinalConverter.allocationSize(12);
           size += FfiConverterString.allocationSize(inner.tx);
           size += FfiConverterUInt32.allocationSize(inner.vout);
           size += FfiConverterOptionalUInt64.allocationSize(inner.maxFeeSats);
@@ -38020,20 +38800,12 @@ const FfiConverterTypeSdkError = (() => {
         }
         case SdkError_Tags.MissingUtxo: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(12);
+          let size = ordinalConverter.allocationSize(13);
           size += FfiConverterString.allocationSize(inner.tx);
           size += FfiConverterUInt32.allocationSize(inner.vout);
           return size;
         }
         case SdkError_Tags.DepositTooSmall: {
-          const inner = value.inner;
-          let size = ordinalConverter.allocationSize(13);
-          size += FfiConverterString.allocationSize(inner.tx);
-          size += FfiConverterUInt32.allocationSize(inner.vout);
-          size += FfiConverterString.allocationSize(inner.docsUrl);
-          return size;
-        }
-        case SdkError_Tags.DepositClaimInProgress: {
           const inner = value.inner;
           let size = ordinalConverter.allocationSize(14);
           size += FfiConverterString.allocationSize(inner.tx);
@@ -38041,9 +38813,17 @@ const FfiConverterTypeSdkError = (() => {
           size += FfiConverterString.allocationSize(inner.docsUrl);
           return size;
         }
-        case SdkError_Tags.RefundReplacementFeeTooLow: {
+        case SdkError_Tags.DepositClaimInProgress: {
           const inner = value.inner;
           let size = ordinalConverter.allocationSize(15);
+          size += FfiConverterString.allocationSize(inner.tx);
+          size += FfiConverterUInt32.allocationSize(inner.vout);
+          size += FfiConverterString.allocationSize(inner.docsUrl);
+          return size;
+        }
+        case SdkError_Tags.RefundReplacementFeeTooLow: {
+          const inner = value.inner;
+          let size = ordinalConverter.allocationSize(16);
           size += FfiConverterUInt64.allocationSize(inner.pendingFeeSats);
           size += FfiConverterUInt64.allocationSize(inner.requiredFeeSats);
           size += FfiConverterString.allocationSize(inner.docsUrl);
@@ -38051,32 +38831,32 @@ const FfiConverterTypeSdkError = (() => {
         }
         case SdkError_Tags.LnurlError: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(16);
+          let size = ordinalConverter.allocationSize(17);
           size += FfiConverterString.allocationSize(inner[0]);
           return size;
         }
         case SdkError_Tags.Signer: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(17);
+          let size = ordinalConverter.allocationSize(18);
           size += FfiConverterString.allocationSize(inner[0]);
           return size;
         }
         case SdkError_Tags.OptimizationAlreadyRunning: {
-          return ordinalConverter.allocationSize(18);
+          return ordinalConverter.allocationSize(19);
         }
         case SdkError_Tags.OptimizationCancelled: {
-          return ordinalConverter.allocationSize(19);
+          return ordinalConverter.allocationSize(20);
         }
         case SdkError_Tags.InsufficientCpfpFunds: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(20);
+          let size = ordinalConverter.allocationSize(21);
           size += FfiConverterUInt64.allocationSize(inner.requiredSats);
           size += FfiConverterString.allocationSize(inner.docsUrl);
           return size;
         }
         case SdkError_Tags.TokenAllowance: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(21);
+          let size = ordinalConverter.allocationSize(22);
           size += FfiConverterTypeTokenAllowanceErrorReason.allocationSize(
             inner.reason
           );
@@ -38086,7 +38866,7 @@ const FfiConverterTypeSdkError = (() => {
         }
         case SdkError_Tags.Generic: {
           const inner = value.inner;
-          let size = ordinalConverter.allocationSize(22);
+          let size = ordinalConverter.allocationSize(23);
           size += FfiConverterString.allocationSize(inner[0]);
           return size;
         }
@@ -39287,15 +40067,16 @@ export const SendPaymentMethod = (() => {
        * Raw destination address (e.g. `0xabc...`).
        */ recipientAddress: string;
       /**
-       * Amount routed to the provider, in the route's source-asset units
-       * (Boltz invoice sats; Orchestra deposit sats/token). On the
-       * token-conversion path (both `FeesIncluded` and `FeesExcluded`)
-       * the dispatcher overrides this with the wallet-side token debit
-       * when the source token and destination asset form a USD-stable pair.
+       * Amount routed to the provider. It is in token base units when the
+       * request named a token (the wallet-side token debit, also when a
+       * conversion to sats funds the send) or when the response's
+       * `token_identifier` is set, and in sats otherwise.
        */ amountIn: U128;
       /**
        * `amount_in` expressed in the cross-chain (destination) asset's
-       * base units, via the same rate the SDK used at prepare time.
+       * base units, via the same rate the SDK used at prepare time. When
+       * that asset isn't a USD stablecoin the SDK has no rate for it, and
+       * this equals `estimated_out`.
        */ assetAmountIn: U128;
       /**
        * Estimated recipient amount in cross-chain asset base units.
@@ -39305,7 +40086,8 @@ export const SendPaymentMethod = (() => {
        * Covers provider spread + bridge/gas + DEX slippage. On the
        * token-conversion path it also rolls in the LN routing budget; on
        * the direct path that budget lives separately in
-       * `source_transfer_fee_sats`.
+       * `source_transfer_fee_sats`. Zero when the cross-chain asset isn't
+       * a USD stablecoin.
        */ feeAmount: U128;
       /**
        * Provider service fee, including the partner fee when one is set, in
@@ -39344,15 +40126,16 @@ export const SendPaymentMethod = (() => {
        * Raw destination address (e.g. `0xabc...`).
        */ recipientAddress: string;
       /**
-       * Amount routed to the provider, in the route's source-asset units
-       * (Boltz invoice sats; Orchestra deposit sats/token). On the
-       * token-conversion path (both `FeesIncluded` and `FeesExcluded`)
-       * the dispatcher overrides this with the wallet-side token debit
-       * when the source token and destination asset form a USD-stable pair.
+       * Amount routed to the provider. It is in token base units when the
+       * request named a token (the wallet-side token debit, also when a
+       * conversion to sats funds the send) or when the response's
+       * `token_identifier` is set, and in sats otherwise.
        */ amountIn: U128;
       /**
        * `amount_in` expressed in the cross-chain (destination) asset's
-       * base units, via the same rate the SDK used at prepare time.
+       * base units, via the same rate the SDK used at prepare time. When
+       * that asset isn't a USD stablecoin the SDK has no rate for it, and
+       * this equals `estimated_out`.
        */ assetAmountIn: U128;
       /**
        * Estimated recipient amount in cross-chain asset base units.
@@ -39362,7 +40145,8 @@ export const SendPaymentMethod = (() => {
        * Covers provider spread + bridge/gas + DEX slippage. On the
        * token-conversion path it also rolls in the LN routing budget; on
        * the direct path that budget lives separately in
-       * `source_transfer_fee_sats`.
+       * `source_transfer_fee_sats`. Zero when the cross-chain asset isn't
+       * a USD stablecoin.
        */ feeAmount: U128;
       /**
        * Provider service fee, including the partner fee when one is set, in
@@ -46112,6 +46896,8 @@ export interface BreezSdkInterface {
    * - [`BuyBitcoinRequest::Moonpay`]: Fiat-to-Bitcoin, delivered to an
    * on-chain deposit address or as USDC on Solana (see [`MoonpayDelivery`]).
    * - [`BuyBitcoinRequest::CashApp`]: Lightning invoice + `cash.app` deep link (mainnet only).
+   * - [`BuyBitcoinRequest::MtPelerin`]: Fiat-to-Bitcoin, delivered over Lightning to the
+   * wallet's Lightning address (mainnet only).
    */
   buyBitcoin(
     request: BuyBitcoinRequest,
@@ -46125,7 +46911,7 @@ export interface BreezSdkInterface {
    * finishes typing, not on every keystroke.
    */
   checkLightningAddressAvailable(
-    req: CheckLightningAddressRequest,
+    request: CheckLightningAddressRequest,
     asyncOpts_?: { signal: AbortSignal }
   ): /*throws*/ Promise<boolean>;
   /**
@@ -46205,6 +46991,11 @@ export interface BreezSdkInterface {
    *
    * It also unregisters all event listeners, so listeners that reference
    * the SDK no longer keep it alive after this call.
+   *
+   * When the app releases its last reference to the SDK without calling this,
+   * the SDK stops its background tasks on its own, unless something else still
+   * references it, such as an event listener that holds it. It doesn't wait for
+   * the tasks to stop, so call this before connecting again with the same storage.
    *
    * # Returns
    *
@@ -46584,16 +47375,11 @@ export interface BreezSdkInterface {
     asyncOpts_?: { signal: AbortSignal }
   ): /*throws*/ Promise<RefundDepositResponse>;
   /**
-   * Runs one full pass of the pending-conversion refunder and returns how
-   * many conversions were refunded, skipped (held back by a safety window),
-   * or failed.
+   * Runs one pass over conversions that had not settled when their call
+   * returned, recording each as delivered or refunded once the provider has
+   * settled it, and returns how many were refunded, skipped or failed.
    *
-   * The pass has two parts: refunding locally-marked failed conversions, and
-   * reconciling against Flashnet's clawback-eligible listing to catch
-   * conversions with no local marker (e.g. a storage write that never
-   * landed). The SDK's periodic background schedule runs only the local
-   * part; the reconcile runs at SDK init and on each call to this method, so
-   * this is the explicit entry point for driving a full pass on demand.
+   * The SDK runs this in the background. In server mode the host calls it.
    */
   refundPendingConversions(asyncOpts_?: {
     signal: AbortSignal;
@@ -47170,6 +47956,8 @@ export class BreezSdk
    * - [`BuyBitcoinRequest::Moonpay`]: Fiat-to-Bitcoin, delivered to an
    * on-chain deposit address or as USDC on Solana (see [`MoonpayDelivery`]).
    * - [`BuyBitcoinRequest::CashApp`]: Lightning invoice + `cash.app` deep link (mainnet only).
+   * - [`BuyBitcoinRequest::MtPelerin`]: Fiat-to-Bitcoin, delivered over Lightning to the
+   * wallet's Lightning address (mainnet only).
    */
   public async buyBitcoin(
     request: BuyBitcoinRequest,
@@ -47218,7 +48006,7 @@ export class BreezSdk
    * finishes typing, not on every keystroke.
    */
   public async checkLightningAddressAvailable(
-    req: CheckLightningAddressRequest,
+    request: CheckLightningAddressRequest,
     asyncOpts_?: { signal: AbortSignal }
   ): Promise<boolean> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
@@ -47228,7 +48016,7 @@ export class BreezSdk
         /*rustFutureFunc:*/ () => {
           return nativeModule().ubrn_uniffi_breez_sdk_spark_fn_method_breezsdk_check_lightning_address_available(
             uniffiTypeBreezSdkObjectFactory.clonePointer(this),
-            FfiConverterTypeCheckLightningAddressRequest.lower(req)
+            FfiConverterTypeCheckLightningAddressRequest.lower(request)
           );
         },
         /*pollFunc:*/ nativeModule()
@@ -47606,6 +48394,11 @@ export class BreezSdk
    *
    * It also unregisters all event listeners, so listeners that reference
    * the SDK no longer keep it alive after this call.
+   *
+   * When the app releases its last reference to the SDK without calling this,
+   * the SDK stops its background tasks on its own, unless something else still
+   * references it, such as an event listener that holds it. It doesn't wait for
+   * the tasks to stop, so call this before connecting again with the same storage.
    *
    * # Returns
    *
@@ -49372,16 +50165,11 @@ export class BreezSdk
   }
 
   /**
-   * Runs one full pass of the pending-conversion refunder and returns how
-   * many conversions were refunded, skipped (held back by a safety window),
-   * or failed.
+   * Runs one pass over conversions that had not settled when their call
+   * returned, recording each as delivered or refunded once the provider has
+   * settled it, and returns how many were refunded, skipped or failed.
    *
-   * The pass has two parts: refunding locally-marked failed conversions, and
-   * reconciling against Flashnet's clawback-eligible listing to catch
-   * conversions with no local marker (e.g. a storage write that never
-   * landed). The SDK's periodic background schedule runs only the local
-   * part; the reconcile runs at SDK init and on each call to this method, so
-   * this is the explicit entry point for driving a full pass on demand.
+   * The SDK runs this in the background. In server mode the host calls it.
    */
   public async refundPendingConversions(asyncOpts_?: {
     signal: AbortSignal;
@@ -52248,13 +53036,14 @@ export interface ExternalSparkSigner {
    * network round-trips rather than local computation. Local signers return
    * false; a hosted signer like Turnkey returns true. With a remote signer the
    * SDK skips redundant calls, e.g. re-deriving keys for leaves it has already
-   * verified, and does not support the watchtower fee ladder.
+   * verified, and does not support the watchtower fee ladder. The SDK reads it
+   * once, when it is built.
    */
   isRemote(): boolean;
   /**
    * Whether [`sign_frost`](Self::sign_frost) can sign jobs whose
    * `adaptor_v2` is set, with version 2 adaptor signing. The SDK only sets it
-   * for a signer that returns true.
+   * for a signer that returns true. The SDK reads it once, when it is built.
    */
   supportsAdaptorV2(): boolean;
   /**
@@ -52494,7 +53283,8 @@ export class ExternalSparkSignerImpl
    * network round-trips rather than local computation. Local signers return
    * false; a hosted signer like Turnkey returns true. With a remote signer the
    * SDK skips redundant calls, e.g. re-deriving keys for leaves it has already
-   * verified, and does not support the watchtower fee ladder.
+   * verified, and does not support the watchtower fee ladder. The SDK reads it
+   * once, when it is built.
    */
   public isRemote(): boolean {
     return FfiConverterBool.lift(
@@ -52513,7 +53303,7 @@ export class ExternalSparkSignerImpl
   /**
    * Whether [`sign_frost`](Self::sign_frost) can sign jobs whose
    * `adaptor_v2` is set, with version 2 adaptor signing. The SDK only sets it
-   * for a signer that returns true.
+   * for a signer that returns true. The SDK reads it once, when it is built.
    */
   public supportsAdaptorV2(): boolean {
     return FfiConverterBool.lift(
@@ -55603,8 +56393,9 @@ export interface PrfProvider {
    * `request.allow_credentials` and
    * `request.prefer_immediately_available_credentials` shape this single
    * ceremony; providers that don't model them (file-backed, `YubiKey`)
-   * ignore them. Returns the seeds plus the credential ID observed in the
-   * same assertion, absent when the provider does not surface it.
+   * ignore them. Returns the seeds plus the credential ID and user handle
+   * observed in the same assertion, each absent when the provider does
+   * not surface it.
    */
   deriveSeeds(
     request: DeriveSeedsRequest,
@@ -55701,8 +56492,9 @@ export class PrfProviderImpl
    * `request.allow_credentials` and
    * `request.prefer_immediately_available_credentials` shape this single
    * ceremony; providers that don't model them (file-backed, `YubiKey`)
-   * ignore them. Returns the seeds plus the credential ID observed in the
-   * same assertion, absent when the provider does not surface it.
+   * ignore them. Returns the seeds plus the credential ID and user handle
+   * observed in the same assertion, each absent when the provider does
+   * not surface it.
    */
   public async deriveSeeds(
     request: DeriveSeedsRequest,
@@ -58067,6 +58859,10 @@ export interface Storage {
   /**
    * Lists payments with optional filters and pagination
    *
+   * Leaves out payments nested under another (with a parent payment id),
+   * unless a payment details filter asks for
+   * [`ConversionFilter::AmmUnsettled`]: then nested payments are listed too.
+   *
    * # Arguments
    *
    * * `list_payments_request` - The request to list payments
@@ -58495,6 +59291,10 @@ export class StorageImpl extends UniffiAbstractObject implements Storage {
 
   /**
    * Lists payments with optional filters and pagination
+   *
+   * Leaves out payments nested under another (with a parent payment id),
+   * unless a payment details filter asks for
+   * [`ConversionFilter::AmmUnsettled`]: then nested payments are listed too.
    *
    * # Arguments
    *
@@ -61775,7 +62575,7 @@ export interface TokenIssuerInterface {
    *
    * # Arguments
    *
-   * * `request`: The request contiaining the amount of the supply to mint
+   * * `request`: The request containing the amount of the supply to mint
    *
    * # Returns
    *
@@ -62074,7 +62874,7 @@ export class TokenIssuer
    *
    * # Arguments
    *
-   * * `request`: The request contiaining the amount of the supply to mint
+   * * `request`: The request containing the amount of the supply to mint
    *
    * # Returns
    *
@@ -62782,6 +63582,11 @@ const FfiConverterOptionalTypeCpfpFundingStrategy = new FfiConverterOptional(
   FfiConverterTypeCpfpFundingStrategy
 );
 
+// FfiConverter for CrossChainAmount | undefined
+const FfiConverterOptionalTypeCrossChainAmount = new FfiConverterOptional(
+  FfiConverterTypeCrossChainAmount
+);
+
 // FfiConverter for CrossChainFeeMode | undefined
 const FfiConverterOptionalTypeCrossChainFeeMode = new FfiConverterOptional(
   FfiConverterTypeCrossChainFeeMode
@@ -62894,6 +63699,11 @@ const FfiConverterOptionalArrayArrayBuffer = new FfiConverterOptional(
 const FfiConverterOptionalArrayTypeExternalInputParser =
   new FfiConverterOptional(FfiConverterArrayTypeExternalInputParser);
 
+// FfiConverter for Array<ConversionStatus>
+const FfiConverterArrayTypeConversionStatus = new FfiConverterArray(
+  FfiConverterTypeConversionStatus
+);
+
 // FfiConverter for Array<CpfpInput>
 const FfiConverterArrayTypeCpfpInput = new FfiConverterArray(
   FfiConverterTypeCpfpInput
@@ -62937,6 +63747,11 @@ const FfiConverterArrayTypeStoragePaymentDetailsFilter = new FfiConverterArray(
 // FfiConverter for Array<WebhookEventType>
 const FfiConverterArrayTypeWebhookEventType = new FfiConverterArray(
   FfiConverterTypeWebhookEventType
+);
+
+// FfiConverter for Array<ConversionStatus> | undefined
+const FfiConverterOptionalArrayTypeConversionStatus = new FfiConverterOptional(
+  FfiConverterArrayTypeConversionStatus
 );
 
 // FfiConverter for Array<PaymentDetailsFilter> | undefined
@@ -63081,7 +63896,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_breez_sdk_spark_checksum_func_get_spark_status() !==
-    51200
+    60876
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_breez_sdk_spark_checksum_func_get_spark_status'
@@ -63089,7 +63904,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_breez_sdk_spark_checksum_func_init_logging() !==
-    8518
+    46046
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_breez_sdk_spark_checksum_func_init_logging'
@@ -63273,7 +64088,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_breez_sdk_spark_checksum_method_breezsdk_buy_bitcoin() !==
-    6211
+    27794
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_breez_sdk_spark_checksum_method_breezsdk_buy_bitcoin'
@@ -63281,7 +64096,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_breez_sdk_spark_checksum_method_breezsdk_check_lightning_address_available() !==
-    3632
+    51173
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_breez_sdk_spark_checksum_method_breezsdk_check_lightning_address_available'
@@ -63353,7 +64168,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_breez_sdk_spark_checksum_method_breezsdk_disconnect() !==
-    20026
+    50578
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_breez_sdk_spark_checksum_method_breezsdk_disconnect'
@@ -63681,7 +64496,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_breez_sdk_spark_checksum_method_breezsdk_refund_pending_conversions() !==
-    11342
+    60293
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_breez_sdk_spark_checksum_method_breezsdk_refund_pending_conversions'
@@ -63929,7 +64744,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_breez_sdk_spark_checksum_method_externalsparksigner_is_remote() !==
-    25651
+    57871
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_breez_sdk_spark_checksum_method_externalsparksigner_is_remote'
@@ -63937,7 +64752,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_breez_sdk_spark_checksum_method_externalsparksigner_supports_adaptor_v2() !==
-    56510
+    54437
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_breez_sdk_spark_checksum_method_externalsparksigner_supports_adaptor_v2'
@@ -64161,7 +64976,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_breez_sdk_spark_checksum_method_prfprovider_derive_seeds() !==
-    18550
+    8179
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_breez_sdk_spark_checksum_method_prfprovider_derive_seeds'
@@ -64353,7 +65168,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_breez_sdk_spark_checksum_method_storage_list_payments() !==
-    51078
+    20293
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_breez_sdk_spark_checksum_method_storage_list_payments'
@@ -64649,7 +65464,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_breez_sdk_spark_checksum_method_tokenissuer_mint_issuer_token() !==
-    36459
+    39019
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_breez_sdk_spark_checksum_method_tokenissuer_mint_issuer_token'
@@ -64748,6 +65563,7 @@ export default Object.freeze({
     FfiConverterTypeBitcoinChainService,
     FfiConverterTypeBitcoinNetwork,
     FfiConverterTypeBolt11Invoice,
+    FfiConverterTypeBolt11InvoiceDescription,
     FfiConverterTypeBolt11InvoiceDetails,
     FfiConverterTypeBolt11RouteHint,
     FfiConverterTypeBolt11RouteHintHop,
@@ -64829,6 +65645,7 @@ export default Object.freeze({
     FfiConverterTypeCrossChainAcceptedAsset,
     FfiConverterTypeCrossChainAddressDetails,
     FfiConverterTypeCrossChainAddressFamily,
+    FfiConverterTypeCrossChainAmount,
     FfiConverterTypeCrossChainConfig,
     FfiConverterTypeCrossChainFeeMode,
     FfiConverterTypeCrossChainProvider,
@@ -64966,6 +65783,7 @@ export default Object.freeze({
     FfiConverterTypeMessageSuccessActionData,
     FfiConverterTypeMintIssuerTokenRequest,
     FfiConverterTypeMoonpayDelivery,
+    FfiConverterTypeMtPelerinAmount,
     FfiConverterTypeNetwork,
     FfiConverterTypeNewRestChainServiceRequest,
     FfiConverterTypeOnchainConfirmationSpeed,
